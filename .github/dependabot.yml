@@ -5,6 +5,13 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 10
+    groups:
+      # Vitest and its packages are peer-locked to the same version, so
+      # separate PRs cannot be installed together.
+      vitest:
+        patterns:
+          - vitest
+          - '@vitest/*'
 
   - package-ecosystem: github-actions
     directory: /
