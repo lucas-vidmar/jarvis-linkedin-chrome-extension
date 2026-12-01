@@ -139,6 +139,30 @@ describe('detectConversation', () => {
     expect(detectConversation(document)).toEqual({ kind: 'none' });
   });
 
+  it('accepts a contact whose display name contains credential suffixes', () => {
+    mount(renderThread({ contactName: 'Ryan McPherson, CFA, FRM' }));
+
+    expect(detectConversation(document)).toEqual({
+      kind: 'conversation',
+      contact: {
+        contactName: 'Ryan McPherson, CFA, FRM',
+        contactUrl: CONTACT_URL,
+      },
+    });
+  });
+
+  it('rejects a group chat whose participant names are joined by "and"', () => {
+    mount(
+      renderThread({
+        rosterHtml: `<div class="msg-title-bar">
+          <a href="${CONTACT_URL}" class="msg-thread__link-to-profile">You and Grace Hopper</a>
+        </div>`,
+      }),
+    );
+
+    expect(detectConversation(document)).toEqual({ kind: 'none' });
+  });
+
   it('rejects a group chat marked with several avatars', () => {
     mount(renderThread({
       rosterHtml: `<div class="msg-title-bar">

@@ -167,6 +167,23 @@ function pushProfileReference(
   refs.push({ slug, url, element });
 }
 
+function looksLikeParticipantList(nameText: string): boolean {
+  // "You, Ada Lovelace" or "You and Ada Lovelace" is a group thread.
+  if (/^You\s*(?:,|and\b)/i.test(nameText)) return true;
+
+  const segments = nameText
+    .split(',')
+    .map((segment) => segment.trim())
+    .filter(Boolean);
+  if (segments.length < 2) return false;
+
+  // A comma does not by itself mean several people: premium display names
+  // append credentials ("Ryan McPherson, CFA, FRM"). Credentials are
+  // single-token segments, so require two or more multi-word segments before
+  // treating the text as a list of participants ("Ada Lovelace, Grace Hopper").
+  return segments.filter((segment) => segment.split(/\s+/).length >= 2).length >= 2;
+}
+
 function hasGroupIndicator(cluster: HTMLElement): boolean {
   const clusterText = collapseWhitespace(cluster.textContent);
   if (/\+[ ]?\d|\b\d+[ ]+(more|others?)\b/i.test(clusterText)) {
@@ -178,7 +195,7 @@ function hasGroupIndicator(cluster: HTMLElement): boolean {
     .map((node) => collapseWhitespace(node.textContent))
     .filter(Boolean)
     .join(' ');
-  if (/,\s*|^You[\s,]/.test(nameText)) {
+  if (looksLikeParticipantList(nameText)) {
     return true;
   }
 
