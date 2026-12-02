@@ -421,6 +421,55 @@ describe('bulk sync failures and skips', () => {
     ]);
   });
 
+  it('fails a thread with missing contact metadata and continues the batch', async () => {
+    const harness = makeHarness({
+      awaitThread: async (threadId) => ({
+        root: document.createElement('div'),
+        contact: threadId === '2-nocontact' ? null : contactFor(threadId),
+        group: false,
+      }),
+    });
+
+    const snapshot = await completionOf(
+      startBulkSync({ threadIds: ['2-nocontact', '2-a'], deps: harness.deps }),
+    );
+
+    expect(snapshot.results['2-nocontact']).toMatchObject({
+      status: 'failed',
+      error: { code: 'CONTACT_DETECTION_FAILED', retryable: true },
+    });
+    expect(harness.readWatermarks).not.toContain(
+      'https://www.linkedin.com/in/2-nocontact',
+    );
+    expect(harness.sends.map((send) => send.contactUrl)).toEqual([
+      'https://www.linkedin.com/in/2-a',
+    ]);
+    expect(snapshot.counts).toMatchObject({ total: 2, synced: 1, failed: 1 });
+  });
+
+  it('fails a thread when its watermark cannot be read and continues the batch', async () => {
+    const harness = makeHarness({
+      readWatermark: async (contactUrl) => {
+        harness.readWatermarks.push(contactUrl);
+        if (contactUrl.endsWith('/2-a')) throw new Error('storage unavailable');
+        return null;
+      },
+    });
+
+    const snapshot = await completionOf(
+      startBulkSync({ threadIds: ['2-a', '2-b'], deps: harness.deps }),
+    );
+
+    expect(snapshot.results['2-a']).toMatchObject({
+      status: 'failed',
+      error: { code: 'WATERMARK_READ_FAILED', retryable: true },
+    });
+    expect(harness.sends.map((send) => send.contactUrl)).toEqual([
+      'https://www.linkedin.com/in/2-b',
+    ]);
+    expect(snapshot.counts).toMatchObject({ total: 2, synced: 1, failed: 1 });
+  });
+
   it('skips a thread with no messages after watermark filtering', async () => {
     const harness = makeHarness({
       extractHistory: async () => history([]),

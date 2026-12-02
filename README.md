@@ -33,6 +33,12 @@ This extension automates that, in two directions:
   synced message per contact, so re-syncing only sends what's new.
 - **Scope selection** — sync the full conversation, only new messages, or a
   **manually selected subset** (selection mode).
+- **Bulk sync** — select several conversations in the messaging list
+  (Shift+Click ranges and **Select All Visible** included) and sync them one at
+  a time with a randomized 500–1500 ms gap. The bar shows per-thread progress,
+  cancels after the current conversation, summarizes the run, and retries only
+  failed threads. Group conversations are skipped, and an auth preflight stops
+  the batch before any conversation is opened or emailed.
 - **Gmail compose fallback** — if Google auth fails, it opens a prefilled Gmail
   compose window in a new tab (not a saved draft) for manual review and sending;
   the watermark only advances after you confirm the send, and only for scopes
@@ -53,7 +59,7 @@ This extension automates that, in two directions:
 - [CONTRIBUTING.md](CONTRIBUTING.md) — setup, architecture, tests, selector
   maintenance, and pull-request expectations.
 - [docs/manual-qa.md](docs/manual-qa.md) — the repeatable browser checklist for
-  LinkedIn, Zoho, and the popup.
+  LinkedIn (including bulk sync), Zoho, and the popup.
 
 ## Screenshots
 
@@ -88,6 +94,42 @@ rebuild needed), and review or reset sync history per conversation.
    extension opens a prefilled Gmail compose window in a new tab; it does **not**
    save a draft. After you send it, hit **Confirm sent** so the progress
    watermark advances for scopes that support it.
+
+### Bulk sync several conversations
+
+1. Open the LinkedIn messaging list (`https://www.linkedin.com/messaging/`).
+2. Tick the checkbox on two or more one-to-one conversation rows. Shift+Click
+   selects a contiguous range of rendered rows, and **Select All Visible**
+   selects everything currently rendered. Clicking a checkbox never opens the
+   conversation.
+3. Pick a scope in the floating bulk bar:
+   - **Since last sync** (default) — only messages after each thread's own
+     watermark; on a first sync this covers the loaded conversation.
+   - **Last day** / **Last week** — messages in that window; the watermark is
+     not advanced.
+   - **Entire thread** — all loadable messages; long threads may be capped and
+     marked partial.
+   - **Selected messages** is intentionally single-thread only, so it does not
+     appear in the bulk dropdown.
+4. Click **Sync Selected**. The queue opens each conversation in turn, waits
+   for the correct thread to render, applies that thread's own watermark, and
+   sends **one email per conversation** to the Jarvis sync recipient with a
+   randomized 500–1500 ms gap. Threads never run in parallel.
+5. Watch the progress row (`X / N`, current contact) or click **Cancel** to stop
+   after the in-flight conversation. Remaining threads are marked
+   **Not attempted** and are not emailed.
+6. When the run finishes, review the summary and **Show results** for each
+   thread. If any thread failed, **Retry Failed (N)** appears and re-runs only
+   those threads; successful threads are left alone.
+
+Bulk sync skips group conversations (their result reads
+**Skipped: group thread**) and reports **Skipped: no new messages** for threads
+with nothing new. It checks Google authorization once before starting: if Google
+is disconnected, the batch never opens a conversation and prompts you to
+connect. If the token expires mid-batch, the queue stops at the first auth
+failure and marks the remaining threads failed so **Retry Failed** can re-run
+them after you reconnect. Unlike a single-thread sync, bulk sync never opens a
+Gmail compose tab on auth failure.
 
 ### Jump from Zoho to Jarvis
 
@@ -127,6 +169,12 @@ Leave the field blank and save to reset to `jarvis@agileengine.com`.
 │    debounced MutationObserver)              │
 │  · renders "Sync" button + scope dropdown / │
 │    selection mode                           │
+│  · bulk selection on the conversation list  │
+│    (thread ids, not DOM nodes) + action bar │
+│  · bulk queue opens each thread, verifies   │
+│    identity, filters that thread's          │
+│    watermark, and sends one at a time with  │
+│    500–1500 ms pacing                       │
 │  · extracts messages, filters by scope +    │
 │    watermark                                │
 │  · composes an email envelope               │
@@ -148,7 +196,9 @@ The email that Jarvis receives is a plain-text envelope built by
 (`jarvis@agileengine.com` by default — see [Configuration](#configuration)),
 containing the contact, who you are, the chosen scope, and the conversation
 messages. It is sent through the Gmail API from your own account; Zoho is not
-involved in delivery.
+involved in delivery. Bulk sync uses the same envelope per conversation: a batch
+of five threads sends five separate emails to the same recipient, never one
+combined email.
 
 ### Key mechanisms
 
@@ -159,6 +209,24 @@ involved in delivery.
   exactly where you left off.
 - **Message fingerprinting** (`src/shared/fingerprint.ts`) — stable content
   hashes used by the watermark and to keep the "already synced" math honest.
+- **Bulk selection** (`src/content/bulk-selection.ts` +
+  `src/content/conversation-list.ts`) — rows are discovered from their exact
+  thread links and stored as thread ids, never DOM nodes, so selection survives
+  virtualized scrolling and re-renders. Existing checkboxes are reused,
+  Shift+Click works over the rendered row order, and leaving `/messaging/*`
+  clears the selection while list/thread navigation keeps it.
+- **Bulk queue** (`src/content/bulk-sync-queue.ts` +
+  `src/content/bulk-session.ts`) — a preflight `GET_AUTH_STATUS` check runs
+  before anything opens; each thread is opened through its sidebar row (or the
+  SPA URL fallback), verified against the row identity, filtered with its own
+  watermark, and sent sequentially with randomized 500–1500 ms pacing. An
+  `AUTH_FAILED` result stops the batch; cancellation lets the in-flight thread
+  finish and records the rest as not attempted. Retry re-runs only failed ids.
+- **Bulk progress UI** (`src/content/bulk-action-bar.ts`) — a fixed-position bar
+  survives the queue's own SPA navigation and renders selection, scope, progress,
+  per-thread results, the summary, and Retry Failed from the queue's event
+  stream. Group threads are reported as skipped rather than attributed to an
+  arbitrary participant, and capped history is visibly marked partial.
 - **Content-script stability** — LinkedIn's thread detection requires two
   consecutive identical detections before mounting the button, and uses roster
   signatures to avoid remounting on unrelated DOM churn. URL changes (including
@@ -181,11 +249,13 @@ involved in delivery.
 entrypoints/
   background.ts        MV3 service worker: OAuth, Gmail send, watermarks,
                        recipient settings, Gmail compose fallback
-  content.ts           LinkedIn content script (thread detection + sync UI)
+  content.ts           LinkedIn content script (thread detection, sync UI,
+                       bulk selection, queue wiring, and action bar)
   zoho.content.ts      Zoho CRM content script (rocket redirect button)
   popup/               Extension popup: connect/disconnect Google, sync history
 src/
-  content/             DOM logic for the LinkedIn and Zoho content scripts
+  content/             DOM logic for the LinkedIn and Zoho content scripts,
+                       including bulk selection, navigation, queue, and UI
   background/          Chrome-side logic (watermark and recipient storage)
   shared/              Pure, unit-tested logic: composer, scopes, scope-filter,
                        fingerprint, watermark, zoho-url, messages, errors,
@@ -232,6 +302,7 @@ Other commands:
 npm run build           # production build → .output/chrome-mv3
 npm run zip             # build + package a distributable zip
 npm run test            # run the unit/DOM test suite (Vitest)
+npm run test:coverage   # run the suite with coverage thresholds
 npm run test:watch
 npm run typecheck       # tsc --noEmit
 npm run validate:manifest  # post-build manifest sanity checks
@@ -427,11 +498,18 @@ The popup setting always wins over the build-time value at runtime.
 - **Pure logic** (`src/shared/*.test.ts`) — composer, scopes, scope filter,
   fingerprint, watermark, email encoding, Gmail error classification, and the
   Zoho URL mapper.
-- **DOM behavior** (`src/content/*.test.ts`) — the Zoho button logic runs under
-  a DOM implementation (happy-dom) with real computed-style assertions.
+- **DOM behavior** (`src/content/*.test.ts`) — LinkedIn conversation-list
+  discovery and thread-id parsing, bulk selection (Shift+Click, Select All,
+  re-render persistence), thread navigation and identity checks, bulk queue
+  sequencing/cancel/retry/auth, the progress/summary bar, and the Zoho button.
+  These run under happy-dom with literal LinkedIn/Zoho markup fixtures, so
+  selector drift fails the test instead of passing silently.
+- **Coverage** — `npm run test:coverage` measures the whole `src/` tree and
+  enforces the thresholds in [`vitest.config.ts`](vitest.config.ts).
 - The LinkedIn content script is written to be stable against selector drift;
   both content scripts were validated live (real LinkedIn/Zoho pages) during
-  development.
+  development. Bulk sync still requires the browser checklist in
+  [docs/manual-qa.md](docs/manual-qa.md#111-bulk-sync).
 
 Automated checks run in the tag-triggered release workflow
 ([`.github/workflows/release.yml`](.github/workflows/release.yml)) on `v*` tags
@@ -490,6 +568,28 @@ popup still reports the connection state and syncing works normally.
 - Because this is an unpacked extension with no Web Store review or auto-update,
   install only from a trusted release or source build. See
   [SECURITY.md](SECURITY.md) for the trust model and reporting process.
+
+### Bulk sync limitations
+
+- Group conversations are skipped rather than attributed to a single contact.
+- **Selected messages** is a single-thread scope and is not offered in bulk.
+- Selection is held in memory. It survives LinkedIn re-renders and moving
+  between the list and an open thread, but a page reload clears it, as does
+  leaving `/messaging/*`.
+- Each conversation sends its own email, so a large batch produces many emails
+  and can hit Gmail rate limits. The queue deliberately serializes sends with a
+  500–1500 ms gap to reduce that risk.
+- Long threads are capped by the history loader. A capped thread is marked
+  partial and its watermark is not advanced; a load that stalls times out and
+  the batch continues.
+- A mid-batch auth failure stops the batch. The failed and untouched threads are
+  marked failed so **Retry Failed** re-runs them after you reconnect.
+- A page reload during a batch tears down the content script: the batch stops,
+  remaining emails are not sent, and the summary/retry state is lost. An
+  in-flight email may already have been delivered.
+- Bulk and single-thread sync are mutually exclusive: a batch cannot start while
+  a single sync is running, and a single sync is blocked while a batch owns the
+  lock.
 
 ### Known copy inconsistency
 
