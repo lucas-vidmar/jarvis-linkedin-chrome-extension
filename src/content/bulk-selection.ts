@@ -6,7 +6,6 @@ import {
   readConversationRow,
   type ConversationListRow,
 } from '@/content/conversation-list';
-import { SELECTORS } from '@/content/selectors';
 
 /**
  * Conversation-list selection for bulk sync.
@@ -14,14 +13,16 @@ import { SELECTORS } from '@/content/selectors';
  * Selection is stored as thread ids, never DOM nodes, so it survives
  * virtualized scrolling and LinkedIn re-renders. The module owns a single
  * MutationObserver and reuses existing checkboxes instead of appending new
- * ones on every pass. It only mounts UI on the messaging list; while the user
- * is inside `/messaging/*` (for example an open thread) the selection is kept
- * so returning to the list shows the same checked rows.
+ * ones on every pass. It only mounts checkboxes on the messaging list; while
+ * the user is inside `/messaging/*` (for example an open thread) the selection
+ * is kept so returning to the list shows the same checked rows.
+ *
+ * The action bar itself lives in `bulk-action-bar.ts` so queue progress and
+ * retry state can share one surface without a selection <-> queue import cycle.
  */
 
 const STYLE_ELEMENT_ID = 'jarvis-bulk-selection-styles';
 const CHECKBOX_ATTRIBUTE = 'data-jarvis-bulk-checkbox';
-const TOOLBAR_ATTRIBUTE = 'data-jarvis-bulk-toolbar';
 const UI_ATTRIBUTE = 'data-jarvis-bulk-ui';
 const ROW_ATTRIBUTE = 'data-jarvis-bulk-row';
 const THREAD_ATTRIBUTE = 'data-jarvis-thread-id';
@@ -32,7 +33,6 @@ const SELECTION_CHANGE_EVENT = 'jarvis:bulk-selection-change';
 const REFRESH_DEBOUNCE_MS = 100;
 
 const CHECKBOX_SELECTOR = `[${CHECKBOX_ATTRIBUTE}]`;
-const TOOLBAR_SELECTOR = `[${TOOLBAR_ATTRIBUTE}]`;
 const ROW_SELECTOR = `[${ROW_ATTRIBUTE}]`;
 
 const LINKEDIN_HOSTS = new Set(['www.linkedin.com', 'linkedin.com']);
@@ -154,45 +154,6 @@ function ensureStyles(): void {
   outline: 2px solid #444ce7 !important;
   outline-offset: 2px !important;
 }
-.jarvis-bulk-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding: 8px;
-  font-family: inherit;
-  font-size: 13px;
-  line-height: 18px;
-  color: #191919;
-  border-bottom: 1px solid #e9e9e9;
-}
-.jarvis-bulk-toolbar__count {
-  margin-right: auto;
-  font-weight: 600;
-}
-.jarvis-bulk-toolbar__button {
-  font: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  color: #0a66c2;
-  background: none;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  padding: 4px 10px;
-  cursor: pointer;
-}
-.jarvis-bulk-toolbar__button:hover:not(:disabled) {
-  background: #f3f2ef;
-}
-.jarvis-bulk-toolbar__button:focus-visible {
-  outline: 2px solid #444ce7 !important;
-  outline-offset: 1px !important;
-}
-.jarvis-bulk-toolbar__button:disabled {
-  color: #666666;
-  opacity: 0.5;
-  cursor: not-allowed;
-}
 `;
   document.head.appendChild(style);
 }
@@ -300,93 +261,9 @@ function removeRowUi(row: HTMLElement): void {
   row.removeAttribute(GROUP_ATTRIBUTE);
 }
 
-function findToolbarHost(): HTMLElement | null {
-  for (const selector of SELECTORS.conversationListContainers) {
-    const container = document.querySelector<HTMLElement>(selector);
-    if (!container) continue;
-    // The most specific container is the <ul>; the toolbar belongs beside it,
-    // not inside it.
-    if (container.tagName === 'UL' || container.getAttribute('role') === 'list') {
-      return container.parentElement ?? container;
-    }
-    return container;
-  }
-  return null;
-}
-
-function createButton(label: string, attribute: string): HTMLButtonElement {
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = 'jarvis-bulk-toolbar__button';
-  button.textContent = label;
-  button.setAttribute(attribute, '');
-  return button;
-}
-
-function createToolbar(): HTMLElement {
-  const toolbar = document.createElement('div');
-  toolbar.className = 'jarvis-bulk-toolbar';
-  toolbar.setAttribute(TOOLBAR_ATTRIBUTE, '');
-  toolbar.setAttribute(UI_ATTRIBUTE, '');
-  toolbar.setAttribute('role', 'toolbar');
-  toolbar.setAttribute('aria-label', 'Bulk conversation selection');
-
-  const count = document.createElement('span');
-  count.className = 'jarvis-bulk-toolbar__count';
-  count.setAttribute('aria-live', 'polite');
-  count.setAttribute('aria-atomic', 'true');
-  toolbar.appendChild(count);
-
-  const selectAll = createButton('Select all visible', 'data-jarvis-bulk-select-all');
-  selectAll.addEventListener('click', () => selectAllVisibleConversations());
-  toolbar.appendChild(selectAll);
-
-  const deselect = createButton('Deselect all', 'data-jarvis-bulk-deselect');
-  deselect.addEventListener('click', () => clearBulkSelection());
-  toolbar.appendChild(deselect);
-
-  return toolbar;
-}
-
-function ensureToolbar(): HTMLElement | null {
-  const host = findToolbarHost();
-  if (!host) return null;
-
-  const toolbars = Array.from(document.querySelectorAll<HTMLElement>(TOOLBAR_SELECTOR));
-  let toolbar = toolbars.shift() ?? null;
-  for (const duplicate of toolbars) duplicate.remove();
-  if (!toolbar) toolbar = createToolbar();
-
-  if (toolbar.parentElement !== host) {
-    host.insertBefore(toolbar, host.firstChild);
-  }
-  return toolbar;
-}
-
-function updateToolbar(): void {
-  const toolbar = document.querySelector<HTMLElement>(TOOLBAR_SELECTOR);
-  if (!toolbar) return;
-
-  const visibleRows = findConversationListRows(document).length;
-  toolbar.hidden = visibleRows === 0 && selectedThreadIds.size === 0;
-
-  const count = toolbar.querySelector<HTMLElement>('.jarvis-bulk-toolbar__count');
-  if (count) {
-    const next = `${selectedThreadIds.size} selected`;
-    if (count.textContent !== next) count.textContent = next;
-  }
-
-  const selectAll = toolbar.querySelector<HTMLButtonElement>('[data-jarvis-bulk-select-all]');
-  if (selectAll) selectAll.disabled = visibleRows === 0;
-  const deselect = toolbar.querySelector<HTMLButtonElement>('[data-jarvis-bulk-deselect]');
-  if (deselect) deselect.disabled = selectedThreadIds.size === 0;
-}
-
 function applyAndNotify(): void {
   if (routeState === 'list') {
     applySelectionToRenderedRows();
-    ensureToolbar();
-    updateToolbar();
   }
   notifySelectionChanged();
 }
@@ -494,7 +371,6 @@ export function selectAllVisibleConversations(): void {
   }
   anchorThreadId = null;
   if (changed) applyAndNotify();
-  else updateToolbar();
 }
 
 /** Clear the entire selection (the toolbar's Deselect all). */
@@ -503,7 +379,6 @@ export function clearBulkSelection(): void {
   selectedThreadIds.clear();
   anchorThreadId = null;
   if (changed) applyAndNotify();
-  else updateToolbar();
 }
 
 /**
@@ -516,7 +391,6 @@ export function clearSyncedBulkSelection(syncedThreadIds: Iterable<string>): voi
     if (selectedThreadIds.delete(threadId)) changed = true;
   }
   if (changed) applyAndNotify();
-  else updateToolbar();
 }
 
 function unmountListUi(): void {
@@ -527,7 +401,6 @@ function unmountListUi(): void {
   observer?.disconnect();
   try {
     document.querySelectorAll(CHECKBOX_SELECTOR).forEach((checkbox) => checkbox.remove());
-    document.querySelectorAll(TOOLBAR_SELECTOR).forEach((toolbar) => toolbar.remove());
     document.querySelectorAll<HTMLElement>(ROW_SELECTOR).forEach(removeRowUi);
     removeStyles();
   } finally {
@@ -560,8 +433,6 @@ export function refreshBulkSelection(): void {
   observer?.disconnect();
   try {
     applySelectionToRenderedRows();
-    ensureToolbar();
-    updateToolbar();
   } finally {
     observeDocument();
   }
@@ -632,7 +503,6 @@ export function stopBulkSelection(): void {
     refreshTimer = undefined;
   }
   document.querySelectorAll(CHECKBOX_SELECTOR).forEach((checkbox) => checkbox.remove());
-  document.querySelectorAll(TOOLBAR_SELECTOR).forEach((toolbar) => toolbar.remove());
   document.querySelectorAll<HTMLElement>(ROW_SELECTOR).forEach(removeRowUi);
   removeStyles();
   selectedThreadIds.clear();

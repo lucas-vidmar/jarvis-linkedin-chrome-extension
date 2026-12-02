@@ -26,7 +26,6 @@ const INBOX_URL = 'https://www.linkedin.com/messaging/inbox/';
 const THREAD_URL = 'https://www.linkedin.com/messaging/thread/2-one/';
 const ROW_SELECTOR = '[data-jarvis-bulk-row]';
 const CHECKBOX_SELECTOR = '[data-jarvis-bulk-checkbox]';
-const TOOLBAR_SELECTOR = '[data-jarvis-bulk-toolbar]';
 
 function mountList(rows: ConversationRowFixture[]): void {
   document.body.innerHTML = renderConversationList(rows);
@@ -80,12 +79,6 @@ function press(target: Element, key: string): KeyboardEvent {
   return event;
 }
 
-function toolbarButton(attribute: string): HTMLButtonElement {
-  const button = document.querySelector<HTMLButtonElement>(`[${attribute}]`);
-  if (!button) throw new Error(`missing toolbar button ${attribute}`);
-  return button;
-}
-
 describe('messaging route detection', () => {
   it('recognizes messaging URLs and rejects non-LinkedIn or non-messaging URLs', () => {
     expect(isLinkedInMessagingUrl('https://www.linkedin.com/messaging/')).toBe(true);
@@ -132,7 +125,6 @@ describe('bulk selection checkboxes', () => {
       '2-two',
       '2-three',
     ]);
-    expect(document.querySelectorAll(TOOLBAR_SELECTOR)).toHaveLength(1);
     expect(document.querySelector<HTMLElement>(ROW_SELECTOR)?.classList.contains('jarvis-bulk-row')).toBe(
       true,
     );
@@ -166,7 +158,6 @@ describe('bulk selection checkboxes', () => {
     expect(getSelectedThreadIds()).toEqual(['2-one']);
     expect(getSelectedThreadCount()).toBe(1);
     expect(rowFor('2-one').classList.contains('jarvis-bulk-row--selected')).toBe(true);
-    expect(document.querySelector('.jarvis-bulk-toolbar__count')?.textContent).toBe('1 selected');
 
     click(checkboxFor('2-one'));
     await flushControlledState();
@@ -270,17 +261,15 @@ describe('bulk selection checkboxes', () => {
     ]);
     startBulkSelection();
 
-    toolbarButton('data-jarvis-bulk-select-all').click();
+    selectAllVisibleConversations();
 
     expect(getSelectedThreadIds()).toEqual(['2-one', '2-three']);
     expect(checkboxFor('2-one').checked).toBe(true);
     expect(checkboxFor('2-three').checked).toBe(true);
     expect(getSelectedThreadCount()).toBe(2);
-    expect(toolbarButton('data-jarvis-bulk-deselect').disabled).toBe(false);
 
-    toolbarButton('data-jarvis-bulk-deselect').click();
+    clearBulkSelection();
     expect(getSelectedThreadIds()).toEqual([]);
-    expect(document.querySelector('.jarvis-bulk-toolbar__count')?.textContent).toBe('0 selected');
   });
 
   it('keeps selection when rows are re-rendered and applies it to new nodes', async () => {
@@ -409,7 +398,6 @@ describe('bulk selection lifecycle', () => {
 
     expect(getSelectedThreadCount()).toBe(0);
     expect(document.querySelectorAll(CHECKBOX_SELECTOR)).toHaveLength(0);
-    expect(document.querySelector(TOOLBAR_SELECTOR)).toBeNull();
   });
 
   it('keeps selection while an open thread hides the list UI, then reapplies it', async () => {
@@ -421,7 +409,6 @@ describe('bulk selection lifecycle', () => {
     syncBulkSelectionRoute();
     expect(getSelectedThreadIds()).toEqual(['2-one']);
     expect(document.querySelectorAll(CHECKBOX_SELECTOR)).toHaveLength(0);
-    expect(document.querySelector(TOOLBAR_SELECTOR)).toBeNull();
 
     setDocumentUrl(INBOX_URL);
     syncBulkSelectionRoute();
@@ -449,6 +436,5 @@ describe('bulk selection lifecycle', () => {
     startBulkSelection();
 
     expect(allCheckboxes()).toHaveLength(3);
-    expect(document.querySelectorAll(TOOLBAR_SELECTOR)).toHaveLength(1);
   });
 });

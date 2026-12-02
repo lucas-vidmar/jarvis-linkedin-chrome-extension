@@ -48,6 +48,11 @@ import {
   syncBulkSelectionRoute,
 } from '@/content/bulk-selection';
 import {
+  startBulkActionBar,
+  stopBulkActionBar,
+  syncBulkActionBarRoute,
+} from '@/content/bulk-action-bar';
+import {
   initializeBulkSyncQueue,
   subscribeToBulkSyncEvents,
 } from '@/content/bulk-sync-queue';
@@ -412,8 +417,9 @@ function applyDetection(): void {
   const path = document.location.pathname;
 
   // Bulk selection lives on the messaging list and keeps its ids while an open
-  // thread is shown. Route the module before the thread-only early returns.
+  // thread is shown. Route both bulk surfaces before the thread-only returns.
   syncBulkSelectionRoute();
+  syncBulkActionBarRoute();
 
   if (lastPathname !== null && path !== lastPathname) {
     // Batch navigation changes the path for every thread on purpose. Preserve
@@ -539,6 +545,7 @@ function start(): void {
     if (event.type === 'auth-required') showBulkAuthPrompt(event);
   });
   startBulkSelection();
+  startBulkActionBar();
   applyDetection();
   const observerRoot = document.documentElement ?? document.body;
   new MutationObserver(scheduleDetection).observe(observerRoot, {
@@ -558,6 +565,7 @@ function start(): void {
       stopBulkSyncEvents?.();
       stopBulkSyncEvents = undefined;
       stopBulkSelection();
+      stopBulkActionBar();
     },
     { once: true },
   );
