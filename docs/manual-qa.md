@@ -1,8 +1,9 @@
 # Manual QA checklist
 
 Use this checklist before a release or after changing LinkedIn/Zoho selectors,
-the popup, storage, OAuth, or the email composer. Automated tests cover the pure
-logic; this checklist covers the browser behavior that unit tests cannot.
+the popup, bulk sync, storage, OAuth, or the email composer. Automated tests
+cover the pure logic; this checklist covers the browser behavior that unit tests
+cannot.
 
 Record the build under test:
 
@@ -227,6 +228,186 @@ goes to the configured **Jarvis** recipient, not Zoho. This is a known UI copy
 inconsistency; the source has not been changed in the documentation pass. Treat
 the Zoho wording in the toast/popup headline as legacy copy during QA.
 
+### 1.11 Bulk sync
+
+Bulk sync selects conversations from the LinkedIn messaging list and syncs them
+one at a time through the same Gmail path as a single-thread sync: **one email
+per conversation**, with a randomized 500–1500 ms gap between threads. It never
+runs threads in parallel.
+
+Use at least three one-to-one test conversations plus one group conversation.
+Set the test sync recipient from [Before you start](#before-you-start) before
+running this section.
+
+#### 1.11.1 Selecting conversations
+
+- [ ] Open the messaging list (`https://www.linkedin.com/messaging/`). A
+      checkbox overlay appears on each visible conversation row; the bulk bar
+      appears after the first selection and shows `N selected`.
+- [ ] Select **two or more** conversations. The count matches the checked rows,
+      and **Sync Selected** is enabled.
+- [ ] Shift+Click a second row. The contiguous range between the anchor and the
+      target is selected or deselected together, using the currently rendered
+      row order. Shift+Click when the anchor has scrolled away falls back to
+      toggling only the clicked row.
+- [ ] Click **Select All Visible**. Only currently rendered rows are selected;
+      hidden, filtered, or virtualized rows are not.
+- [ ] Click **Deselect All**. Every row is cleared and the bar disappears.
+- [ ] Select a row with the keyboard (Tab to its checkbox, then Space or Enter).
+      Its label names the contact and marks group rows as
+      `(group conversation)`.
+- [ ] Click a checkbox: the conversation must **not** open, and the row must not
+      navigate. Clicking elsewhere on the row still opens it normally.
+- [ ] Scroll the list or wait for LinkedIn to re-render rows. Checked rows stay
+      checked, and newly rendered rows get checkboxes without duplicates.
+- [ ] If a row is recycled for a different conversation, its checkbox follows
+      the new thread id and does not stack a second overlay.
+
+#### 1.11.2 Scope options
+
+The bulk bar offers **Since last sync**, **Last day**, **Last week**, and
+**Entire thread**. **Selected messages** is intentionally single-thread only and
+must not appear in the bulk dropdown.
+
+- [ ] Confirm the dropdown contains exactly those four options and defaults to
+      **Since last sync**.
+- [ ] With no watermark for the selected conversations, run **Since last sync**.
+      Each thread syncs its loaded conversation, which is the first-sync
+      behavior for that thread.
+- [ ] After a successful run, send a new reply in one selected thread and run
+      **Since last sync** again. Only that thread's new message is emailed; the
+      other threads report **Skipped: no new messages**.
+- [ ] Run **Last day** and **Last week** on the same selection. Each thread
+      includes only messages in that window. The sync point (watermark) is not
+      advanced for time-window scopes.
+- [ ] Run **Entire thread** on the same selection. Older history is loaded where
+      needed, and each conversation produces one email.
+- [ ] After a scope that does not advance the watermark, reopen the popup and
+      confirm the previous watermark/history date is unchanged.
+
+#### 1.11.3 Group threads
+
+- [ ] Include the group conversation in a selection and run a batch. Its result
+      reads **Skipped: group thread**; no email is sent for it, and the other
+      selected threads still sync.
+- [ ] Include only group conversations. The batch completes with skipped
+      results and sends no email.
+- [ ] Confirm the popup has no new history entry for the skipped group.
+
+#### 1.11.4 No new messages
+
+- [ ] Select conversations that were fully synced after their last message,
+      choose **Since last sync**, and run the batch.
+- [ ] Every such result reads **Skipped: no new messages**, no email is sent,
+      and the existing watermarks are unchanged.
+- [ ] On a thread whose older history could not be loaded, the no-new-messages
+      result is marked **partial history** because the watermark comparison
+      covered only the loaded window. Record this rather than treating it as a
+      full no-op.
+
+#### 1.11.5 Progress and cancellation
+
+- [ ] During a batch the bar shows `X / N`, a progress bar, **Processing
+      <contact>**, and **Cancel**, and LinkedIn opens each selected conversation
+      in turn. Select All, Deselect All, scope, and Sync Selected are disabled
+      while it runs.
+- [ ] With three or more threads, click **Cancel** after the first thread
+      starts. The in-flight conversation is allowed to finish (its email is
+      sent), the remaining threads are marked **Not attempted**, and no email is
+      sent for them.
+- [ ] Click **Cancel** while a long thread is still loading older history. That
+      thread is **not** sent with a partial window, the next thread is not
+      opened, and its result is **Not attempted**.
+- [ ] After completion the summary reports succeeded/skipped/failed and, when
+      relevant, not-attempted and partial-history counts. **Show results**
+      expands the per-thread list with each outcome.
+
+#### 1.11.6 Partial failure and retry
+
+- [ ] Produce a failure for one thread while the others succeed (for example a
+      development build that rejects one send, or a thread whose load times out
+      while the rest are readable). The batch continues to the next thread.
+- [ ] The failing row reads **Failed: <reason>**, the summary counts it under
+      failed, and **Retry Failed (N)** appears. Failed rows stay selected.
+- [ ] Click **Retry Failed**. Only the failed thread ids are opened and re-sent;
+      threads that already succeeded are not emailed again. The summary updates
+      to reflect the retry.
+- [ ] Confirm **Retry Failed** is hidden when the batch had no failures.
+
+#### 1.11.7 Auth expired or disconnected
+
+- [ ] Disconnect Google in the popup, select two or more conversations, and
+      click **Sync Selected**. The preflight prompt asks you to connect first.
+      No conversation is opened, no email is sent, and no Gmail compose tab
+      opens.
+- [ ] Connect Google from the prompt, start the batch again, and confirm it
+      runs normally.
+- [ ] Revoke access or disconnect Google while a batch is running, after at
+      least one thread has completed. The batch stops at the first auth failure;
+      that thread and every not-yet-run thread are marked failed so
+      **Retry Failed** can rerun them after reconnecting. No Gmail compose tab
+      is opened for the bulk path.
+- [ ] Reconnect Google and click **Retry Failed**. Only the failed threads run,
+      and the batch completes.
+- [ ] Repeat with a status check that cannot reach the extension background
+      (for example, disable/reload the extension mid-run). The batch must not
+      start blind; record the error shown.
+
+#### 1.11.8 Long and truncated threads
+
+- [ ] Select two long threads that do not fully load on open. Run **Entire
+      thread**. Each thread's result shows a **partial history** marker when the
+      cap or a load timeout prevents reading the whole conversation, and the
+      watermark is not advanced for that thread.
+- [ ] Include a thread whose history load stalls. The load times out, the result
+      reports failure or partial history, and the queue continues to the next
+      thread.
+- [ ] Confirm the per-thread results and summary do not claim a full sync or a
+      watermark advance for any truncated thread.
+
+#### 1.11.9 Reload and SPA navigation during selection
+
+- [ ] With several rows selected, open one of those conversations and use
+      LinkedIn's back navigation to return to the list. The selection count and
+      checkboxes are restored.
+- [ ] Navigate from the messaging list to the feed or another non-messaging
+      LinkedIn page and back. The selection is cleared and no stale bulk bar
+      remains.
+- [ ] Reload the page while rows are selected. Selection and the bulk bar are
+      gone; this is expected because selection is kept in memory, not storage.
+- [ ] Reload during a running batch. The batch stops; no further emails are
+      sent. Because the content script is torn down, the summary and retry state
+      are lost. Record any email that arrived without a matching watermark so a
+      later retry does not surprise you.
+
+#### 1.11.10 Known bulk-sync limitations
+
+- Group conversations are skipped rather than attributed to one participant.
+- **Selected messages** is not available for bulk runs.
+- Selection is in-memory: it survives LinkedIn re-renders and list/thread
+  navigation, but not a page reload.
+- Each conversation produces its own email, so large batches send many emails
+  and can hit Gmail rate limits.
+- Long threads are capped by the history loader; a capped thread is marked
+  partial and its watermark does not advance.
+- A mid-batch auth failure stops the batch; untouched threads are failed for
+  retry instead of continuing.
+
+**Recorded manual check (required before release):**
+
+| Field | Value |
+| --- | --- |
+| Conversations used (URLs / message counts) | |
+| Selection, Shift+Click, Select All | Pass / Fail / Not run |
+| Every bulk scope | Pass / Fail / Not run |
+| Group skip and no-new-messages | Pass / Fail / Not run |
+| Partial failure and Retry Failed | Pass / Fail / Not run |
+| Cancel mid-run | Pass / Fail / Not run |
+| Auth preflight and mid-batch auth failure | Pass / Fail / Not run |
+| Long/truncated thread | Pass / Fail / Not run |
+| Reload and SPA navigation | Pass / Fail / Not run |
+| Tester and date | |
+
 ## 2. Zoho CRM
 
 ### 2.1 Button placement
@@ -390,6 +571,7 @@ and one non-US host that you have access to:
 | --- | --- | --- |
 | LinkedIn detection and group rejection | Pass / Fail | |
 | Scope dropdown and selection mode | Pass / Fail | |
+| Bulk sync (selection, scopes, cancel, retry, auth) | Pass / Fail | |
 | Since-last-sync and watermarks | Pass / Fail | |
 | Draft fallback | Pass / Fail | |
 | Error and retry | Pass / Fail | |

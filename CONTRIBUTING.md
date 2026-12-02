@@ -54,6 +54,7 @@ Useful extras:
 
 ```bash
 npm run test:watch
+npm run test:coverage
 npx vitest run src/shared/composer.test.ts   # one test file
 npm run extension:id                         # print the pinned Chrome extension ID
 npm run zip                                  # build a distributable zip
@@ -71,11 +72,15 @@ entrypoints/
   background.ts        MV3 service worker: message router, OAuth, Gmail send,
                        watermark writes, recipient settings, compose fallback
   content.ts           LinkedIn content script: thread detection, sync button,
-                       scope dropdown, selection mode, notices
+                       scope dropdown, selection mode, bulk selection/queue UI,
+                       notices
   zoho.content.ts      Zoho CRM content script: rocket link lifecycle
   popup/               Extension popup: connect/disconnect, recipient, history
 src/
-  content/             DOM and content-script logic for LinkedIn and Zoho
+  content/             DOM and content-script logic for LinkedIn and Zoho,
+                       including conversation-list discovery, bulk selection,
+                       thread navigation, the sequential bulk queue, and the
+                       bulk progress/summary bar
   background/          Chrome-side storage logic (watermarks, recipient)
   shared/              Pure, unit-tested logic: composer, scopes, scope-filter,
                        fingerprint, watermark, zoho-url, messages, errors,
@@ -106,6 +111,26 @@ Data flow for a LinkedIn sync:
 5. The background worker gets a Gmail token, sends the message, and advances the
    watermark for scopes that support it.
 
+Data flow for a bulk sync:
+
+1. The messaging-list content script discovers conversation rows from their
+   exact thread hrefs and stores selection as thread ids
+   (`conversation-list.ts`, `bulk-selection.ts`).
+2. The bulk bar calls `startBulkSync`; an auth preflight (`GET_AUTH_STATUS`) runs
+   before anything is opened or sent (`bulk-sync-queue.ts`, `auth-status.ts`).
+3. For each thread in order, the queue opens the sidebar row (or uses the SPA URL
+   fallback), waits for the URL/roster/messages and verifies the expected contact
+   identity (`thread-navigation.ts`), then reads that thread's own watermark.
+4. History is loaded for the chosen scope, filtered with that watermark, and the
+   reusable `syncConversation` service sends one email for that thread
+   (`bulk-sync-queue.ts` -> `sync-conversation.ts`). Group threads are skipped
+   before watermark or contact handling.
+5. Progress and outcomes flow through `bulk-session.ts` and
+   `jarvis:bulk-sync-progress` events to `bulk-action-bar.ts`, which renders
+   progress, cancellation, the summary, per-thread results, and Retry Failed.
+   The queue waits a randomized 500–1500 ms between threads and never sends in
+   parallel.
+
 A failed storage read must not be treated as "nothing stored": that could resend
 a whole thread or route data to the default recipient. Existing code throws
 `StorageError` for that reason; preserve that distinction.
@@ -118,7 +143,8 @@ Tests live next to the code as `*.test.ts` and are collected by
 | Area | Location | Notes |
 | --- | --- | --- |
 | Pure logic | `src/shared/*.test.ts` | Default Node environment. Best place for composer, scope filtering, fingerprints, URL mapping, email encoding, and error classification. |
-| DOM behavior | `src/content/*.test.ts` | Add `// @vitest-environment happy-dom` as the first line. See `zoho-jarvis-button.test.ts` for a real-DOM style example. |
+| DOM behavior | `src/content/*.test.ts` | Add `// @vitest-environment happy-dom` as the first line. LinkedIn fixtures live in `src/content/test-fixtures/linkedin-dom.ts`; see `detect-conversation.test.ts` and `conversation-list.test.ts`. |
+| Bulk sync | `src/content/*.test.ts` | Row discovery and thread ids in `conversation-list.test.ts`; selection/Shift+Click/Select All in `bulk-selection.test.ts`; navigation and identity in `thread-navigation.test.ts`; sequencing, scope/watermark, group skip, auth, cancel, and retry in `bulk-sync-queue.test.ts`; progress/summary UI in `bulk-action-bar.test.ts`; reducer in `bulk-session.test.ts`. |
 | Chrome storage | `src/background/*.test.ts` | Mock `globalThis.chrome.storage` as in `storage-failures.test.ts`; include failure modes, not just the happy path. |
 
 Guidelines:
@@ -170,6 +196,41 @@ When updating:
    reasonable homes). Fixtures intentionally use literal markup so selector
    drift fails the test. Run the LinkedIn section of
    [docs/manual-qa.md](docs/manual-qa.md) against a real thread.
+
+#### Conversation-list and bulk-sync selectors
+
+The messaging list has its own selectors: `conversationListContainers`,
+`conversationRows`, `conversationThreadLinks`, `conversationRowTitles`,
+`conversationRowProfileLinks`, `conversationRowAvatars`,
+`conversationRowMounts`, and `conversationRowGroupIndicators`. Bulk sync depends
+on them in specific ways:
+
+1. Row discovery is **link-driven**: `findConversationRows` only accepts a row
+   whose href parses to a concrete thread id (`getThreadId`). Keep the thread
+   link selector exact; do not fall back to "any list item" for discovery, and
+   keep `readConversationRow` rejecting a row whose links disagree.
+2. The row mount is where the checkbox overlay is inserted. If the mount changes,
+   update `findConversationRowMount` and `conversation-list.test.ts` rather than
+   appending checkboxes at large in the queue.
+3. Extension-owned `data-jarvis-*` attributes and `jarvis-*` classes belong to
+   `bulk-selection.ts` / `bulk-action-bar.ts`; do not add them to `SELECTORS`
+   unless the selector is genuinely a LinkedIn hook.
+4. `getConversationRowTitle` and `conversationRowProfileLinks` feed
+   `captureThreadIdentity`. If LinkedIn removes a row title or profile link, the
+   identity check degrades to URL/roster readiness; keep
+   `thread-navigation.test.ts`'s missing-identity cases and
+   `bulk-sync-queue.test.ts`'s `CONTACT_DETECTION_FAILED` case passing.
+5. Group detection reuses `hasGroupTextIndicator`, `looksLikeParticipantList`,
+   the facepile selector, and the avatar count. Do not weaken it: bulk sync must
+   skip groups instead of attributing them to one participant.
+6. When changing list markup, update the literal fixtures in
+   `src/content/test-fixtures/linkedin-dom.ts` and cover: two distinct thread
+   ids, a hidden row, a recycled row, a group facepile, and a row without a
+   title/profile link.
+7. Bulk UI also relies on SPA route detection (`isLinkedInMessagingUrl`,
+   `isMessagingListRoute`). Keep list/thread/compose routing distinct, and run
+   the Bulk sync section of [docs/manual-qa.md](docs/manual-qa.md) for reload and
+   back/forward behavior.
 
 ### Zoho
 
@@ -236,6 +297,10 @@ verify:
       SPA navigation, and does **not** appear on group chats or non-thread pages.
 - [ ] Scope dropdown: Entire thread, Since last sync, time windows, and selection
       mode all send the expected messages; empty scopes show the expected notice.
+- [ ] Bulk sync: selecting 2+ conversations, Shift+Click and Select All, every
+      bulk scope, group skip, no-new-messages, cancel mid-run, partial failure
+      and Retry Failed, auth preflight/mid-batch failure, long/truncated
+      threads, and reload/SPA navigation all behave as documented.
 - [ ] Since-last-sync: a second sync sends only new messages; the watermark only
       advances for Entire thread and Since last sync.
 - [ ] Draft fallback: with Google disconnected, a sync opens a prefilled Gmail
