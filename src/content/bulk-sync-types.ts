@@ -1,0 +1,87 @@
+import type { ContactRef } from '@/content/detect-conversation';
+import type { AppError } from '@/shared/messages';
+import type { ScopeId } from '@/shared/scopes';
+
+/**
+ * Shared types for the bulk sync queue.
+ *
+ * Kept separate from the queue implementation so the session reducer, the
+ * navigation layer and the (future) progress UI can agree on the public shapes
+ * without importing the queue's browser dependencies.
+ */
+
+export type BulkSessionPhase = 'idle' | 'selecting' | 'syncing' | 'cancelling' | 'complete';
+
+export type BulkThreadOutcome =
+  | {
+      status: 'synced';
+      messageCount: number;
+      watermarkAdvanced: boolean;
+      /**
+       * Gmail accepted the email, but the watermark could not be persisted.
+       * The result is still `synced`, matching the single-thread service.
+       */
+      watermarkError?: AppError;
+    }
+  | { status: 'skipped'; reason: 'no-new-messages' | 'group-thread' }
+  | { status: 'failed'; error: AppError }
+  /** Cancellation stopped the batch before this thread was opened. */
+  | { status: 'not-attempted' };
+
+export interface BulkSyncCounts {
+  total: number;
+  synced: number;
+  skipped: number;
+  failed: number;
+  notAttempted: number;
+}
+
+export interface BulkSessionState {
+  phase: BulkSessionPhase;
+  /** Threads owned by the current (or most recent) batch. */
+  threadIds: string[];
+  currentThreadId: string | null;
+  results: Record<string, BulkThreadOutcome>;
+}
+
+export interface BulkSyncSnapshot extends BulkSessionState {
+  counts: BulkSyncCounts;
+}
+
+/**
+ * Progress events consumed by the bulk action UI (#15). The queue owns no
+ * visual UI of its own.
+ */
+export type BulkSyncEvent =
+  | { type: 'batch-started'; threadIds: string[]; scope: ScopeId }
+  | {
+      type: 'thread-started';
+      threadId: string;
+      index: number;
+      total: number;
+      /**
+       * Sidebar title when the row is rendered. Useful while the thread is
+       * still loading; the detected contact name arrives with the outcome.
+       */
+      contactName?: string;
+    }
+  | {
+      type: 'thread-finished';
+      threadId: string;
+      index: number;
+      total: number;
+      outcome: BulkThreadOutcome;
+    }
+  | { type: 'batch-cancelling'; threadId: string | null }
+  | { type: 'batch-completed'; cancelled: boolean; snapshot: BulkSyncSnapshot };
+
+/** DOM event name used to mirror the in-memory subscription for UI modules. */
+export const BULK_SYNC_EVENT = 'jarvis:bulk-sync-progress';
+
+/** Result of opening and reading one thread, before watermark filtering. */
+export interface ThreadContext {
+  root: HTMLElement;
+  /** Null only for a group thread, which is skipped before contact handling. */
+  contact: ContactRef | null;
+  group: boolean;
+}

@@ -1,3 +1,4 @@
+import { isVisible } from '@/content/detect-conversation';
 import { SELECTORS } from '@/content/selectors';
 
 function isScrollable(node: HTMLElement): boolean {
@@ -28,6 +29,36 @@ function staticVerticalInset(list: HTMLElement, firstGroup: HTMLElement): number
 }
 
 function hasLoadingSentinel(list: HTMLElement): boolean {
+  const firstGroup = list.querySelector<HTMLElement>(SELECTORS.messageDayGroups[0]);
+  const above = firstGroup?.previousElementSibling;
+  if (!above) return false;
+  return (
+    above.getAttribute('aria-busy') === 'true' ||
+    above.querySelector(SELECTORS.messageLoadingIndicator) !== null ||
+    /loading older|loading previous|loading messages|loading earlier/i.test(
+      above.textContent ?? '',
+    )
+  );
+}
+
+/**
+ * Visible "loading older messages" sentinel/spinner. The bulk queue waits for
+ * this to disappear before reading the thread, so a partially loaded message
+ * list is never mistaken for a complete one.
+ */
+export function hasMessageLoadingSentinel(root: HTMLElement): boolean {
+  const list = root.querySelector<HTMLElement>(SELECTORS.messageList);
+  if (!list) return false;
+
+  for (const indicator of list.querySelectorAll<HTMLElement>(
+    SELECTORS.messageLoadingIndicator,
+  )) {
+    if (isVisible(indicator)) return true;
+  }
+
+  const busy = list.querySelector<HTMLElement>('[aria-busy="true"]');
+  if (busy && isVisible(busy)) return true;
+
   const firstGroup = list.querySelector<HTMLElement>(SELECTORS.messageDayGroups[0]);
   const above = firstGroup?.previousElementSibling;
   if (!above) return false;

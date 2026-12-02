@@ -47,6 +47,12 @@ import {
   stopBulkSelection,
   syncBulkSelectionRoute,
 } from '@/content/bulk-selection';
+import { initializeBulkSyncQueue } from '@/content/bulk-sync-queue';
+import {
+  beginSingleThreadSync,
+  endSingleThreadSync,
+  isBulkSyncActive,
+} from '@/content/sync-lock';
 
 const OBSERVER_DEBOUNCE_MS = 250;
 const OBSERVER_MAX_WAIT_MS = 750;
@@ -213,43 +219,52 @@ function renderFailedSync(
 }
 
 async function syncAndRender(request: SyncRequest): Promise<void> {
-  const outcome = await syncConversation({
-    threadRoot: request.threadRoot,
-    contact: request.contact,
-    scope: request.scope,
-    messages: request.messages,
-    allowDraftFallback: true,
-    onComposed: (envelope) => {
-      setPendingScope(request.scope);
-      setPendingEnvelope(envelope);
-    },
-  });
+  if (!beginSingleThreadSync()) {
+    showSyncError('Bulk sync is running. Wait for it to finish.');
+    return;
+  }
 
-  if (!isCurrentThread(request.contact.contactUrl)) return;
+  try {
+    const outcome = await syncConversation({
+      threadRoot: request.threadRoot,
+      contact: request.contact,
+      scope: request.scope,
+      messages: request.messages,
+      allowDraftFallback: true,
+      onComposed: (envelope) => {
+        setPendingScope(request.scope);
+        setPendingEnvelope(envelope);
+      },
+    });
 
-  if (outcome.status === 'synced') {
-    if (outcome.watermarkError) {
-      // Gmail accepted the message, but the sync point did not move. Do not
-      // claim otherwise: a retry will re-send these messages.
-      showSyncError(
-        'Sent, but sync progress could not be saved. Re-syncing may resend these messages.',
+    if (!isCurrentThread(request.contact.contactUrl)) return;
+
+    if (outcome.status === 'synced') {
+      if (outcome.watermarkError) {
+        // Gmail accepted the message, but the sync point did not move. Do not
+        // claim otherwise: a retry will re-send these messages.
+        showSyncError(
+          'Sent, but sync progress could not be saved. Re-syncing may resend these messages.',
+        );
+        return;
+      }
+      showSyncSuccess(
+        outcome.watermarkAdvanced
+          ? 'Synced to Zoho.'
+          : 'Synced to Zoho. Sync point unchanged for this scope.',
       );
       return;
     }
-    showSyncSuccess(
-      outcome.watermarkAdvanced
-        ? 'Synced to Zoho.'
-        : 'Synced to Zoho. Sync point unchanged for this scope.',
-    );
-    return;
-  }
 
-  if (outcome.status === 'skipped') {
-    showSyncError('Nothing to sync in this window yet.');
-    return;
-  }
+    if (outcome.status === 'skipped') {
+      showSyncError('Nothing to sync in this window yet.');
+      return;
+    }
 
-  renderFailedSync(request, outcome);
+    renderFailedSync(request, outcome);
+  } finally {
+    endSingleThreadSync();
+  }
 }
 
 function openDropdownForButton(
@@ -308,6 +323,10 @@ function mountButton(
   contact: { contactName: string; contactUrl: string },
 ): void {
   mountSyncButton(root, contact, (button) => {
+    if (isBulkSyncActive()) {
+      showSyncError('Bulk sync is running. Wait for it to finish.');
+      return;
+    }
     if (isSelectionModeActive()) {
       exitSelectionMode();
       return;
@@ -323,7 +342,7 @@ function mountButton(
   });
 }
 
-function unmountAndReset(): void {
+function unmountAndReset(options: { preserveBulkSession?: boolean } = {}): void {
   if (debounceTimer !== undefined) {
     clearTimeout(debounceTimer);
     debounceTimer = undefined;
@@ -334,9 +353,14 @@ function unmountAndReset(): void {
   }
   closeScopeDropdown();
   exitSelectionMode();
-  setPendingScope(null);
-  setPendingEnvelope(null);
-  dismissSyncNotices();
+  // The bulk queue lives in its own module and must survive intentional
+  // SPA navigation between batch threads. Only per-thread UI state is cleared
+  // when a batch is active.
+  if (!options.preserveBulkSession) {
+    setPendingScope(null);
+    setPendingEnvelope(null);
+    dismissSyncNotices();
+  }
   unmountSyncButton();
   mountedKey = null;
   stableSignature = null;
@@ -358,7 +382,9 @@ function applyDetection(): void {
   syncBulkSelectionRoute();
 
   if (lastPathname !== null && path !== lastPathname) {
-    unmountAndReset();
+    // Batch navigation changes the path for every thread on purpose. Preserve
+    // the bulk session/results instead of treating that as a user reset.
+    unmountAndReset({ preserveBulkSession: isBulkSyncActive() });
     lastPathname = path;
   } else if (lastPathname === null) {
     lastPathname = path;
@@ -473,6 +499,7 @@ function scheduleDetection(): void {
 
 function start(): void {
   lastPathname = document.location.pathname;
+  initializeBulkSyncQueue();
   startBulkSelection();
   applyDetection();
   const observerRoot = document.documentElement ?? document.body;

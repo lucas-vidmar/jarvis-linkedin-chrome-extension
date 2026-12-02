@@ -272,6 +272,17 @@ export function rosterSignature(root: HTMLElement, doc: Document): string | null
   return collectRosterRefs(root, doc)?.signature ?? null;
 }
 
+/**
+ * True when the visible roster is a group conversation. `rosterSignature` is
+ * null for groups as well as for unreadable rosters, so callers must check this
+ * separately: a group is a deliberate skip, while an unreadable roster is a
+ * failed thread read.
+ */
+export function isGroupThread(root: HTMLElement): boolean {
+  const cluster = findRosterCluster(root);
+  return cluster !== null && hasGroupIndicator(cluster);
+}
+
 export function detectConversation(doc: Document): ConversationDetection {
   const url = doc.location.href;
   if (!isConversationThread(url)) {
