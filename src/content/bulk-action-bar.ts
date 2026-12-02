@@ -23,6 +23,7 @@ import {
 import { getConversationRowTitle } from '@/content/conversation-list';
 import { closeScopeDropdown } from '@/content/scope-dropdown';
 import { exitSelectionMode, isSelectionModeActive } from '@/content/selection-mode';
+import type { HistoryTruncationReason } from '@/content/thread-history';
 import { findThreadRow } from '@/content/thread-navigation';
 import { failureReasonLabel } from '@/shared/errors';
 import { SCOPE_OPTIONS, type ScopeId } from '@/shared/scopes';
@@ -271,6 +272,15 @@ function ensureStyles(): void {
   color: #057642;
   font-weight: 600;
 }
+/* Partial history is signalled primarily by the status text; the border keeps
+   the row scannable for people who cannot rely on colour. */
+.jarvis-bulk-action-bar__result[data-truncated="true"] {
+  border-left: 3px solid #b28a2d;
+  padding-left: 8px;
+}
+.jarvis-bulk-action-bar__result[data-truncated="true"] .jarvis-bulk-action-bar__result-status {
+  font-style: italic;
+}
 .jarvis-bulk-action-bar__notice {
   margin: 0;
   padding: 6px 8px;
@@ -506,38 +516,67 @@ function nameFor(threadId: string): string {
   return rowTitle(threadId) || `Conversation ${threadId}`;
 }
 
+function truncationSuffix(
+  truncated: boolean | undefined,
+  reason: HistoryTruncationReason | undefined,
+): string {
+  if (!truncated) return '';
+  return ` · partial history${reason ? ` (${reason})` : ''}`;
+}
+
+function isTruncatedOutcome(outcome: BulkThreadOutcome | undefined): boolean {
+  if (!outcome) return false;
+  if (outcome.status === 'synced' || outcome.status === 'skipped') {
+    return outcome.historyTruncated === true;
+  }
+  return false;
+}
+
 function statusFor(
   outcome: BulkThreadOutcome | undefined,
   isCurrent: boolean,
-): { status: string; label: string } {
+): { status: string; label: string; truncated: boolean } {
   if (!outcome) {
     return isCurrent
-      ? { status: 'syncing', label: 'Syncing…' }
-      : { status: 'waiting', label: 'Waiting' };
+      ? { status: 'syncing', label: 'Syncing…', truncated: false }
+      : { status: 'waiting', label: 'Waiting', truncated: false };
   }
   switch (outcome.status) {
     case 'synced': {
       const unit = outcome.messageCount === 1 ? 'message' : 'messages';
       return {
         status: 'synced',
-        label: `Synced · ${outcome.messageCount} ${unit}`,
+        truncated: outcome.historyTruncated === true,
+        label: `Synced · ${outcome.messageCount} ${unit}${truncationSuffix(
+          outcome.historyTruncated,
+          outcome.truncationReason,
+        )}`,
       };
     }
-    case 'skipped':
+    case 'skipped': {
+      // `historyTruncated` is only meaningful for no-new-messages, where the
+      // watermark comparison covered an incomplete window.
+      const truncated =
+        outcome.reason === 'no-new-messages' && outcome.historyTruncated === true;
       return {
         status: 'skipped',
+        truncated,
         label:
           outcome.reason === 'group-thread'
             ? 'Skipped: group thread'
-            : 'Skipped: no new messages',
+            : `Skipped: no new messages${truncationSuffix(
+                truncated,
+                outcome.truncationReason,
+              )}`,
       };
+    }
     case 'failed': {
       const reason =
         outcome.error.message.trim() || failureReasonLabel(outcome.error.code);
-      return { status: 'failed', label: `Failed: ${reason}` };
+      return { status: 'failed', label: `Failed: ${reason}`, truncated: false };
     }
     case 'not-attempted':
-      return { status: 'not-attempted', label: 'Not attempted' };
+      return { status: 'not-attempted', label: 'Not attempted', truncated: false };
   }
 }
 
@@ -549,6 +588,14 @@ function summaryFor(snapshot: ReturnType<typeof getBulkSyncStateSnapshot>): stri
   ];
   if (snapshot.counts.notAttempted > 0) {
     parts.push(`${snapshot.counts.notAttempted} not attempted`);
+  }
+  const partialHistory = snapshot.threadIds.filter((threadId) =>
+    isTruncatedOutcome(snapshot.results[threadId]),
+  ).length;
+  if (partialHistory > 0) {
+    parts.push(
+      `${partialHistory} partial ${partialHistory === 1 ? 'history' : 'histories'}`,
+    );
   }
   return `Bulk sync complete: ${parts.join(', ')}.`;
 }
@@ -570,13 +617,14 @@ function renderResults(bar: BarElements, snapshot: ReturnType<typeof getBulkSync
   const items: HTMLElement[] = [];
   for (const threadId of snapshot.threadIds) {
     const outcome = snapshot.results[threadId];
-    const { status, label } = statusFor(
+    const { status, label, truncated } = statusFor(
       outcome,
       snapshot.currentThreadId === threadId,
     );
     const item = document.createElement('li');
     item.className = 'jarvis-bulk-action-bar__result';
     item.setAttribute('data-status', status);
+    if (truncated) item.setAttribute('data-truncated', 'true');
     const name = document.createElement('span');
     name.className = 'jarvis-bulk-action-bar__result-name';
     name.textContent = nameFor(threadId);
