@@ -22,8 +22,16 @@ import type { ScopeId } from '@/shared/scopes';
 
 export const HISTORY_LOAD_TIMEOUT_MS = 20_000;
 export const HISTORY_LOAD_ROUND_TIMEOUT_MS = 2_000;
+export const HISTORY_LOAD_SETTLE_TIMEOUT_MS = 1_000;
 export const HISTORY_LOAD_MAX_ROUNDS = 40;
 export const HISTORY_LOAD_POLL_MS = 100;
+
+/**
+ * A list at scrollTop 0 can still have loadable history: LinkedIn only removes
+ * the truncation signal after older messages arrive asynchronously. Require
+ * this many consecutive no-change rounds before declaring the thread complete.
+ */
+const SETTLE_ROUNDS = 2;
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -44,15 +52,20 @@ export interface ThreadHistoryResult {
   cancelled: boolean;
 }
 
-export type HistoryWaitOutcome = 'changed' | 'complete' | 'timeout' | 'cancelled';
+export type HistoryWaitOutcome = 'changed' | 'timeout' | 'cancelled';
 
 export interface ThreadHistoryOptions {
   /** Scope decides whether older history is required. */
   scope: ScopeId;
   /** Overall budget for all rounds. */
   timeoutMs?: number;
-  /** Budget for one scroll round. */
+  /** Budget for the first scroll round after new history may still be useful. */
   roundTimeoutMs?: number;
+  /**
+   * Budget for the confirmation rounds that run after the truncation signal
+   * disappears, so an async load is not mistaken for a complete thread.
+   */
+  settleTimeoutMs?: number;
   /** Safety cap on the number of scroll rounds. */
   maxRounds?: number;
   pollIntervalMs?: number;
@@ -242,7 +255,10 @@ async function waitForHistory(
   const deadline = options.now() + timeoutMs;
   for (;;) {
     if (options.isCancelled()) return 'cancelled';
-    if (!detectThreadTruncation(root)) return 'complete';
+    // Deliberately do not inspect `detectThreadTruncation` here: it drops to
+    // false the moment scrollTop reaches 0, before an async older-message load
+    // has had a chance to start. Only a content/sentinel change (or a full
+    // settle window) may end the round.
     if (hasChanged(before, snapshot(root, container))) return 'changed';
     const remaining = deadline - options.now();
     if (remaining <= 0) return 'timeout';
@@ -281,6 +297,7 @@ export async function extractThreadHistory(
   const pollIntervalMs = options.pollIntervalMs ?? HISTORY_LOAD_POLL_MS;
   const timeoutMs = options.timeoutMs ?? HISTORY_LOAD_TIMEOUT_MS;
   const roundTimeoutMs = options.roundTimeoutMs ?? HISTORY_LOAD_ROUND_TIMEOUT_MS;
+  const settleTimeoutMs = options.settleTimeoutMs ?? HISTORY_LOAD_SETTLE_TIMEOUT_MS;
   const maxRounds = options.maxRounds ?? HISTORY_LOAD_MAX_ROUNDS;
   const scrollToTop = options.scrollToTop ?? defaultScrollToTop;
   const stopAt = stopAtTimestamp(scope, now);
@@ -314,6 +331,7 @@ export async function extractThreadHistory(
       : findMessageScrollContainer(root);
 
   let rounds = 0;
+  let noChangeRounds = 0;
   let cancelled = false;
   let reason: HistoryTruncationReason | undefined;
   const deadline = nowFn() + timeoutMs;
@@ -326,7 +344,20 @@ export async function extractThreadHistory(
         reason = 'cancelled';
         break;
       }
-      if (!detectThreadTruncation(root)) break;
+
+      if (detectThreadTruncation(root)) {
+        // Still visibly truncated: any no-change streak is irrelevant.
+        noChangeRounds = 0;
+      } else if (rounds === 0) {
+        // Nothing ever indicated older history; the loaded window is all there
+        // is to read and there is no reason to touch the user's scroll position.
+        break;
+      } else if (noChangeRounds >= SETTLE_ROUNDS) {
+        // The truncation signal dropped after a scroll and two full settle
+        // windows produced no content change: the thread is genuinely complete.
+        break;
+      }
+
       if (reachedStopAt(messages, stopAt)) break;
       if (rounds >= maxRounds) {
         reason = 'cap';
@@ -351,7 +382,7 @@ export async function extractThreadHistory(
         container,
         before,
         waitOptions,
-        Math.min(roundTimeoutMs, remaining),
+        Math.min(noChangeRounds > 0 ? settleTimeoutMs : roundTimeoutMs, remaining),
       );
 
       if (outcome === 'cancelled') {
@@ -363,14 +394,18 @@ export async function extractThreadHistory(
       await absorb();
 
       if (outcome === 'timeout') {
-        if (!detectThreadTruncation(root) || reachedStopAt(messages, stopAt)) {
+        if (reachedStopAt(messages, stopAt)) {
           reason = undefined;
-        } else {
-          reason = 'timeout';
+          break;
         }
-        break;
+        if (detectThreadTruncation(root)) {
+          reason = 'timeout';
+          break;
+        }
+        noChangeRounds += 1;
+      } else {
+        noChangeRounds = 0;
       }
-      if (outcome === 'complete') break;
     }
   }
 

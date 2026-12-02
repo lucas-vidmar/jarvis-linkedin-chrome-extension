@@ -20,6 +20,8 @@ export interface AdvanceWatermarkOptions {
   /**
    * The send covered only the loaded window of a long thread. Advancing would
    * move the boundary past messages that were never sent, so it is skipped.
+   * Only `entire-thread` claims full coverage; window/boundary scopes still
+   * advance because their own filter owns completeness.
    */
   historyTruncated?: boolean;
 }
@@ -125,7 +127,7 @@ export async function advanceWatermarkForScope(
   if (!shouldAdvanceWatermark(scope)) {
     return { status: 'skipped', reason: 'scope' };
   }
-  if (options.historyTruncated) {
+  if (options.historyTruncated && scope === 'entire-thread') {
     return { status: 'skipped', reason: 'history-truncated' };
   }
   return advanceWatermark(

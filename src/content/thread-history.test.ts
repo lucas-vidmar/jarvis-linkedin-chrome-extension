@@ -53,6 +53,27 @@ interface SimulatedThread {
   root: HTMLElement;
   list: HTMLElement;
   loadedBatches: () => number;
+  /** Loads the next older batch, as a delayed async response would. */
+  loadNext: () => void;
+  /** Test seam for the first group's viewport offset. */
+  setFirstGroupTop: (top: number) => void;
+}
+
+function fakeClock(start = 0): {
+  now: () => number;
+  sleep: (timeoutMs: number) => Promise<void>;
+  advance: (timeoutMs: number) => void;
+} {
+  let time = start;
+  return {
+    now: () => time,
+    sleep: async (timeoutMs) => {
+      time += timeoutMs;
+    },
+    advance: (timeoutMs) => {
+      time += timeoutMs;
+    },
+  };
 }
 
 /**
@@ -107,7 +128,7 @@ function mountSimulatedThread(
 
   placeFirstGroup();
 
-  list.addEventListener('scroll', () => {
+  function loadNext(): void {
     if (loaded >= olderBatches.length) {
       placeFirstGroup();
       return;
@@ -119,9 +140,23 @@ function mountSimulatedThread(
     list.prepend(wrapper);
     loaded += 1;
     placeFirstGroup();
-  });
+  }
 
-  return { root, list, loadedBatches: () => loaded };
+  list.addEventListener('scroll', loadNext);
+
+  function setFirstGroupTop(top: number): void {
+    const group = firstGroup();
+    if (!group) return;
+    group.getBoundingClientRect = () => rect(top);
+  }
+
+  return {
+    root,
+    list,
+    loadedBatches: () => loaded,
+    loadNext,
+    setFirstGroupTop,
+  };
 }
 
 function noop(): void {
@@ -149,11 +184,12 @@ describe('extractThreadHistory', () => {
       ],
     );
 
+    const clock = fakeClock();
     const result = await extractThreadHistory(thread.root, CONTACT, NOW, {
       scope: 'entire-thread',
       scrollContainer: thread.list,
-      now: () => 0,
-      sleep: async () => undefined,
+      now: clock.now,
+      sleep: clock.sleep,
       maxRounds: 10,
     });
 
@@ -169,6 +205,70 @@ describe('extractThreadHistory', () => {
       'newest',
     ]);
     expect(new Set(result.messages.map((message) => message.fingerprint)).size).toBe(4);
+  });
+
+  it('waits for older content that arrives after a delay instead of declaring completion', async () => {
+    const thread = mountSimulatedThread(
+      [{ text: 'newest', datetime: '2026-08-14T10:00:00Z' }],
+      [[{ text: 'older', datetime: '2026-08-12T10:00:00Z' }]],
+    );
+    const clock = fakeClock();
+    let loadedLate = false;
+
+    const result = await extractThreadHistory(thread.root, CONTACT, NOW, {
+      scope: 'entire-thread',
+      scrollContainer: thread.list,
+      // The scroll itself updates nothing; the older window arrives later.
+      scrollToTop: noop,
+      now: clock.now,
+      sleep: async (timeoutMs) => {
+        clock.advance(timeoutMs);
+        if (!loadedLate && clock.now() >= 300) {
+          loadedLate = true;
+          thread.loadNext();
+        }
+      },
+      roundTimeoutMs: 2_000,
+      settleTimeoutMs: 100,
+      pollIntervalMs: 50,
+      timeoutMs: 10_000,
+      maxRounds: 10,
+    });
+
+    expect(loadedLate).toBe(true);
+    expect(result.truncated).toBe(false);
+    expect(result.reason).toBeUndefined();
+    expect(result.messages.map((message) => message.text)).toEqual(['older', 'newest']);
+    expect(result.rounds).toBeGreaterThanOrEqual(2);
+  });
+
+  it('settles on a truly complete thread without looping forever', async () => {
+    const thread = mountSimulatedThread(
+      [{ text: 'only', datetime: '2026-08-14T10:00:00Z' }],
+      [[{ text: 'never loads', datetime: '2026-08-12T10:00:00Z' }]],
+    );
+    const clock = fakeClock();
+
+    const result = await extractThreadHistory(thread.root, CONTACT, NOW, {
+      scope: 'entire-thread',
+      scrollContainer: thread.list,
+      // Scrolling removes the truncation signal but no older content exists.
+      scrollToTop: () => thread.setFirstGroupTop(0),
+      now: clock.now,
+      sleep: clock.sleep,
+      roundTimeoutMs: 200,
+      settleTimeoutMs: 100,
+      pollIntervalMs: 50,
+      timeoutMs: 10_000,
+      maxRounds: 10,
+    });
+
+    expect(result.truncated).toBe(false);
+    expect(result.reason).toBeUndefined();
+    expect(thread.loadedBatches()).toBe(0);
+    expect(result.messages.map((message) => message.text)).toEqual(['only']);
+    // Two consecutive no-change rounds, then stop.
+    expect(result.rounds).toBe(2);
   });
 
   it('uses the loaded window with an explicit status when the scope does not need older history', async () => {
@@ -201,11 +301,12 @@ describe('extractThreadHistory', () => {
       ],
     );
 
+    const clock = fakeClock();
     const result = await extractThreadHistory(thread.root, CONTACT, NOW, {
       scope: 'last-week',
       scrollContainer: thread.list,
-      now: () => 0,
-      sleep: async () => undefined,
+      now: clock.now,
+      sleep: clock.sleep,
       maxRounds: 10,
     });
 
@@ -224,16 +325,14 @@ describe('extractThreadHistory', () => {
       [{ text: 'only', datetime: '2026-08-14T10:00:00Z' }],
       [[{ text: 'older', datetime: '2026-08-12T10:00:00Z' }]],
     );
-    let clock = 0;
+    const clock = fakeClock();
 
     const result = await extractThreadHistory(thread.root, CONTACT, NOW, {
       scope: 'entire-thread',
       scrollContainer: thread.list,
       scrollToTop: noop,
-      now: () => clock,
-      sleep: async (timeoutMs) => {
-        clock += timeoutMs;
-      },
+      now: clock.now,
+      sleep: clock.sleep,
       timeoutMs: 300,
       roundTimeoutMs: 100,
       pollIntervalMs: 50,
@@ -257,11 +356,12 @@ describe('extractThreadHistory', () => {
       ],
     );
 
+    const clock = fakeClock();
     const result = await extractThreadHistory(thread.root, CONTACT, NOW, {
       scope: 'entire-thread',
       scrollContainer: thread.list,
-      now: () => 0,
-      sleep: async () => undefined,
+      now: clock.now,
+      sleep: clock.sleep,
       maxRounds: 2,
     });
 
@@ -277,6 +377,7 @@ describe('extractThreadHistory', () => {
       [[{ text: 'older', datetime: '2026-08-12T10:00:00Z' }]],
     );
     let cancelled = false;
+    const clock = fakeClock();
 
     const result = await extractThreadHistory(thread.root, CONTACT, NOW, {
       scope: 'entire-thread',
@@ -285,8 +386,8 @@ describe('extractThreadHistory', () => {
         cancelled = true;
       },
       isCancelled: () => cancelled,
-      now: () => 0,
-      sleep: async () => undefined,
+      now: clock.now,
+      sleep: clock.sleep,
       maxRounds: 10,
     });
 

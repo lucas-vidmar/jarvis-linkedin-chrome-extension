@@ -269,6 +269,47 @@ describe('syncConversation', () => {
     expect(sends[0]!.envelope.historyTruncated).toBe(true);
   });
 
+  it('keeps advancing the watermark for a truncated since-last-sync send', async () => {
+    document.body.innerHTML = renderThreadWithGroups([
+      {
+        header: 'Today',
+        rows: [
+          {
+            text: 'new since the last sync',
+            datetime: '2026-08-14T10:00:00Z',
+            sender: 'contact',
+          },
+        ],
+      },
+    ]);
+    const root = document.querySelector<HTMLElement>('.msg-thread')!;
+    const list = document.querySelector<HTMLElement>('.msg-s-message-list')!;
+    list.style.overflowY = 'auto';
+    Object.defineProperty(list, 'clientHeight', { value: 400, configurable: true });
+    Object.defineProperty(list, 'scrollHeight', { value: 2000, configurable: true });
+    Object.defineProperty(list, 'scrollTop', { value: 0, configurable: true });
+    list.querySelector<HTMLElement>('.msg-s-message-list__event')!.getBoundingClientRect =
+      () => rect(40);
+
+    const sendMessage = installChrome();
+
+    const outcome = await syncConversation(
+      args(root, { scope: 'since-last-sync' }),
+    );
+
+    expect(outcome).toMatchObject({
+      status: 'synced',
+      watermarkAdvanced: true,
+      historyTruncated: true,
+    });
+    const sends = calls(sendMessage, 'SEND_SYNC_EMAIL') as Array<{
+      envelope: { historyTruncated?: boolean };
+    }>;
+    // The boundary logic owns since-last-sync completeness; the envelope must
+    // not tell the background to suppress the watermark.
+    expect(sends[0]!.envelope.historyTruncated).toBeUndefined();
+  });
+
   it('reports no new messages without sending', async () => {
     const root = mountThread();
     const sendMessage = installChrome({

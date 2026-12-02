@@ -198,6 +198,13 @@ export async function syncConversation(args: SyncConversationArgs): Promise<Sync
     };
   }
 
+  // Only `entire-thread` claims to cover the whole conversation. Time scopes
+  // and `since-last-sync` cover a boundary/window on purpose, so a truncated
+  // read must not stop their watermark from advancing: the boundary logic
+  // already handles the loaded-window fallback. Suppressing it for
+  // `since-last-sync` would resend the same new messages forever.
+  const suppressWatermark = historyTruncated && args.scope === 'entire-thread';
+
   const envelope = composeJarvisEnvelope({
     contactName: args.contact.contactName,
     contactUrl: cleanUrl ?? args.contact.contactUrl,
@@ -206,7 +213,7 @@ export async function syncConversation(args: SyncConversationArgs): Promise<Sync
     syncedAt: now,
     messages,
     recipient,
-    ...(historyTruncated ? { historyTruncated: true } : {}),
+    ...(suppressWatermark ? { historyTruncated: true } : {}),
   });
   args.onComposed?.(envelope, args.scope);
 
