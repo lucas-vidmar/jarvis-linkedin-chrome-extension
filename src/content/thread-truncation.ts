@@ -5,7 +5,13 @@ function isScrollable(node: HTMLElement): boolean {
   return /(auto|scroll|overlay)/.test(getComputedStyle(node).overflowY);
 }
 
-function findScrollContainer(root: HTMLElement): HTMLElement | null {
+/**
+ * The element that scrolls the message list: the list itself when it owns the
+ * overflow, otherwise the nearest scrollable ancestor of the first day group.
+ * Shared with the history loader so scrolling and truncation detection cannot
+ * disagree about which element moves.
+ */
+export function findMessageScrollContainer(root: HTMLElement): HTMLElement | null {
   const list = root.querySelector<HTMLElement>(SELECTORS.messageList);
   if (list && isScrollable(list)) return list;
   const firstGroup = root.querySelector<HTMLElement>(SELECTORS.messageDayGroups[0]);
@@ -73,7 +79,7 @@ export function hasMessageLoadingSentinel(root: HTMLElement): boolean {
 
 export function detectThreadTruncation(root: HTMLElement): boolean {
   try {
-    const list = findScrollContainer(root);
+    const list = findMessageScrollContainer(root);
     if (!list) return false;
     if (list.scrollHeight <= list.clientHeight) return false;
     const firstGroup = list.querySelector<HTMLElement>(SELECTORS.messageDayGroups[0]);

@@ -18,8 +18,11 @@ import { BULK_SYNC_EVENT } from '@/content/bulk-sync-types';
 import { getSelectedThreadIds, subscribeToBulkSelection } from '@/content/bulk-selection';
 import { getAuthStatus } from '@/content/auth-status';
 import { getConversationRowTitle } from '@/content/conversation-list';
-import { extractMessages } from '@/content/extract-messages';
 import { readWatermark } from '@/content/read-watermark';
+import {
+  extractThreadHistory,
+  type ThreadHistoryResult,
+} from '@/content/thread-history';
 import {
   CONVERSATION_READ_FAILED,
   syncConversation,
@@ -40,7 +43,6 @@ import {
   waitForThreadReady,
   type ThreadIdentity,
 } from '@/content/thread-navigation';
-import type { ComposerMessage } from '@/shared/composer';
 import type { AppError } from '@/shared/messages';
 import { filterMessagesByScope } from '@/shared/scope-filter';
 import type { ScopeId } from '@/shared/scopes';
@@ -71,11 +73,12 @@ export interface BulkSyncDependencies {
   /** Non-interactive Google auth check; must succeed before the batch starts. */
   checkAuthStatus: () => Promise<BulkAuthStatus>;
   readWatermark: (contactUrl: string) => Promise<WatermarkValue | null>;
-  extractMessages: (
+  extractHistory: (
     root: HTMLElement,
     contact: ContactRef,
     now: Date,
-  ) => Promise<ComposerMessage[]>;
+    options: { scope: ScopeId; isCancelled: () => boolean },
+  ) => Promise<ThreadHistoryResult>;
   syncConversation: (args: SyncConversationArgs) => Promise<SyncOutcome>;
   now: () => Date;
   random: () => number;
@@ -100,7 +103,8 @@ const defaultDependencies: BulkSyncDependencies = {
     waitForThreadReady(threadId, { expectedIdentity }),
   checkAuthStatus: getAuthStatus,
   readWatermark,
-  extractMessages,
+  extractHistory: (root, contact, now, options) =>
+    extractThreadHistory(root, contact, now, options),
   syncConversation,
   now: () => new Date(),
   random: Math.random,
@@ -160,6 +164,10 @@ function mapSyncOutcome(outcome: SyncOutcome): BulkThreadOutcome {
         status: 'synced',
         messageCount: outcome.messageCount,
         watermarkAdvanced: outcome.watermarkAdvanced,
+        ...(outcome.historyTruncated ? { historyTruncated: true } : {}),
+        ...(outcome.historyTruncated && outcome.truncationReason
+          ? { truncationReason: outcome.truncationReason }
+          : {}),
         ...(outcome.watermarkError ? { watermarkError: outcome.watermarkError } : {}),
       };
     case 'skipped':
@@ -243,9 +251,12 @@ async function processThread(
     };
   }
 
-  let extracted: ComposerMessage[];
+  let history: ThreadHistoryResult;
   try {
-    extracted = await deps.extractMessages(context.root, contact, now);
+    history = await deps.extractHistory(context.root, contact, now, {
+      scope,
+      isCancelled: () => cancellationRequested,
+    });
   } catch (error) {
     const base = toBulkError(error, {
       code: CONVERSATION_READ_FAILED,
@@ -258,15 +269,26 @@ async function processThread(
     };
   }
 
+  // Cancellation during scroll loading must not send the partial window. The
+  // thread is left un-attempted, matching the queue's between-thread rule.
+  if (history.cancelled) {
+    return { status: 'not-attempted' };
+  }
+
   // Each thread is filtered with its own watermark before the reusable
   // single-thread service is called with the already-filtered messages.
-  const messages = filterMessagesByScope(extracted, scope, now, {
+  const messages = filterMessagesByScope(history.messages, scope, now, {
     watermarkFingerprint: watermark?.fingerprint ?? null,
     watermarkTimestampMs: watermark?.lastMessageTimestampMs ?? null,
   });
 
   if (messages.length === 0) {
-    return { status: 'skipped', reason: 'no-new-messages' };
+    return {
+      status: 'skipped',
+      reason: 'no-new-messages',
+      ...(history.truncated ? { historyTruncated: true } : {}),
+      ...(history.truncated && history.reason ? { truncationReason: history.reason } : {}),
+    };
   }
 
   try {
@@ -275,6 +297,8 @@ async function processThread(
       contact,
       scope,
       messages,
+      historyTruncated: history.truncated,
+      ...(history.reason ? { truncationReason: history.reason } : {}),
       // One compose tab per auth failure would be hostile in a batch; #14
       // owns the bulk-safe auth preflight/prompt.
       allowDraftFallback: false,

@@ -141,6 +141,7 @@ function showDraftPrompt(threadUrl: string, envelope: JarvisEnvelope, scope: Sco
           lastMessageTimestampMs: envelope.lastMessageTimestampMs,
           composedAtEpochMs: envelope.composedAtEpochMs,
           scope,
+          ...(envelope.historyTruncated ? { historyTruncated: true } : {}),
         })
           .then((result) => {
             if (!isCurrentThread(threadUrl)) return;
@@ -279,6 +280,12 @@ async function syncAndRender(request: SyncRequest): Promise<void> {
         // claim otherwise: a retry will re-send these messages.
         showSyncError(
           'Sent, but sync progress could not be saved. Re-syncing may resend these messages.',
+        );
+        return;
+      }
+      if (outcome.historyTruncated) {
+        showSyncSuccess(
+          'Synced to Zoho. Only the loaded window was synced — older messages were not loaded, so the sync point was not advanced.',
         );
         return;
       }

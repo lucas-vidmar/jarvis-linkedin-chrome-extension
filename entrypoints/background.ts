@@ -165,6 +165,7 @@ async function sendSyncEmail(
         envelope.lastMessageFingerprint,
         envelope.composedAtEpochMs,
         envelope.lastMessageTimestampMs,
+        { historyTruncated: envelope.historyTruncated === true },
       );
 
       if (advance.status === 'failed') {
@@ -567,13 +568,17 @@ export default defineBackground(() => {
           lastMessageTimestampMs === null ||
           (typeof lastMessageTimestampMs === 'number' &&
             Number.isFinite(lastMessageTimestampMs));
+        const hasValidHistoryTruncated =
+          message.historyTruncated === undefined ||
+          typeof message.historyTruncated === 'boolean';
         if (
           typeof message.contactUrl !== 'string' ||
           typeof message.syncId !== 'string' ||
           typeof message.composedAtEpochMs !== 'number' ||
           !Number.isFinite(message.composedAtEpochMs) ||
           !hasValidFingerprint ||
-          !hasValidLastMessageTimestamp
+          !hasValidLastMessageTimestamp ||
+          !hasValidHistoryTruncated
         ) {
           safeReply({
             type: 'CONFIRM_DRAFT_SENT',
@@ -617,6 +622,7 @@ export default defineBackground(() => {
           message.lastMessageFingerprint,
           message.composedAtEpochMs,
           lastMessageTimestampMs,
+          { historyTruncated: message.historyTruncated === true },
         ).then((advance) => {
           if (advance.status === 'failed') {
             if (import.meta.env.DEV) {

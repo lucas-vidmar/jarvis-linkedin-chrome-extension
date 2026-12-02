@@ -95,6 +95,22 @@ describe('advanceWatermarkForScope', () => {
     expect(store.get(STORAGE_KEY)).toEqual(previous);
   });
 
+  it('keeps the watermark when only a truncated history window was sent', async () => {
+    const previous = seedOldWatermark();
+
+    const result = await advanceWatermarkForScope(
+      'entire-thread',
+      CONTACT_URL,
+      NEW_FINGERPRINT,
+      COMPOSED_AT_EPOCH_MS,
+      LAST_MESSAGE_TIMESTAMP_MS,
+      { historyTruncated: true },
+    );
+
+    expect(result).toEqual({ status: 'skipped', reason: 'history-truncated' });
+    expect(store.get(STORAGE_KEY)).toEqual(previous);
+  });
+
   it('does not write an unusable fingerprint even for an advancing scope', async () => {
     const previous = seedOldWatermark();
 

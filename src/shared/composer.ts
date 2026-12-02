@@ -20,6 +20,12 @@ export interface ComposerInput {
   syncedAt: Date;
   messages: ComposerMessage[];
   recipient?: string;
+  /**
+   * Older messages existed but could not be loaded. Internal sync metadata,
+   * not part of the email body: the background must not advance the watermark
+   * past messages that were never sent.
+   */
+  historyTruncated?: boolean;
 }
 
 export interface JarvisEnvelope {
@@ -31,6 +37,11 @@ export interface JarvisEnvelope {
   lastMessageFingerprint: string | null;
   lastMessageTimestampMs: number | null;
   composedAtEpochMs: number;
+  /**
+   * Present when only a window of a long thread was sent. The watermark must
+   * stay put so the omitted older messages are not skipped forever.
+   */
+  historyTruncated?: boolean;
 }
 
 function pad(value: number): string {
@@ -152,6 +163,7 @@ export function composeJarvisEnvelope(input: ComposerInput): JarvisEnvelope {
     lastMessageFingerprint: lastIncluded?.fingerprint ?? null,
     lastMessageTimestampMs: lastIncluded?.timestampMs ?? null,
     composedAtEpochMs: input.syncedAt.getTime(),
+    ...(input.historyTruncated ? { historyTruncated: true } : {}),
   };
 }
 

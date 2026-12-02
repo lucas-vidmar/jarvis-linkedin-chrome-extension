@@ -56,6 +56,8 @@ export interface ConfirmDraftSentRequest extends BaseRequest {
   composedAtEpochMs: number;
   /** Scope the draft was composed for; decides whether the watermark advances. */
   scope: ScopeId;
+  /** The draft covered only the loaded window of a long thread. */
+  historyTruncated?: boolean;
 }
 
 export interface ReadWatermarkRequest extends BaseRequest {

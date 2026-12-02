@@ -40,6 +40,7 @@ interface ConfirmDraftSentArgs {
   lastMessageTimestampMs: number | null;
   composedAtEpochMs: number;
   scope: ScopeId;
+  historyTruncated?: boolean;
 }
 
 export async function openDraftFallback(args: OpenDraftFallbackArgs): Promise<OpenDraftFallbackResult> {
@@ -104,6 +105,7 @@ export async function confirmDraftSent(args: ConfirmDraftSentArgs): Promise<Conf
         lastMessageTimestampMs: args.lastMessageTimestampMs,
         composedAtEpochMs: args.composedAtEpochMs,
         scope: args.scope,
+        ...(args.historyTruncated ? { historyTruncated: true } : {}),
       }) as Promise<typeof reply>,
       CONFIRM_DRAFT_TIMEOUT_MS,
     )) as typeof reply;

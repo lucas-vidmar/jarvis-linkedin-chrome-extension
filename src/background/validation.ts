@@ -23,7 +23,8 @@ export type SyncEmailValidationFailure =
   | 'body'
   | 'fingerprint'
   | 'composed-at'
-  | 'last-message-timestamp';
+  | 'last-message-timestamp'
+  | 'history-truncated';
 
 export type ValidationResult =
   | { ok: true }
@@ -156,6 +157,11 @@ export function validateSendSyncEmailRequest(
     omittedCount < 0
   ) {
     return reject('envelope');
+  }
+
+  const historyTruncated = envelope.historyTruncated;
+  if (historyTruncated !== undefined && typeof historyTruncated !== 'boolean') {
+    return reject('history-truncated');
   }
 
   return OK;

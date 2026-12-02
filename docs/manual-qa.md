@@ -79,7 +79,7 @@ Record the build under test:
       long thread that only has a window loaded, **Entire thread** shows the
       truncation note.
 - [ ] Choosing **Entire thread** sends the conversation and shows the current
-      success copy (see the copy note in 1.9).
+      success copy (see the copy note in 1.10).
 - [ ] After a successful sync, reopen the dropdown. It defaults to **Since last
       sync**.
 - [ ] **Last day** and **Last week** include only messages in the window and
@@ -181,7 +181,45 @@ Use a second LinkedIn account to send a new message after a sync.
       (covered by `src/shared/email.test.ts`; spot-check the result if the name
       source changes).
 
-### 1.9 Expected copy and known inconsistency
+### 1.9 Long-thread history loading
+
+Use a conversation with enough messages that LinkedIn does not keep the oldest
+visible when the thread opens (the scope dropdown shows the truncation note).
+
+- [ ] Open the dropdown and choose **Entire thread**. The extension scrolls the
+      message list to the top, waits for older batches, and sends a single email
+      containing the oldest and newest messages. The visible scroll position
+      returns to a readable place when it finishes.
+- [ ] The email has no duplicated message. Repeated scrolls or LinkedIn
+      re-renders must not duplicate rows (fingerprints dedupe them).
+- [ ] After **Entire thread** on a thread that could not be fully loaded, the
+      success notice says only the loaded window was synced and the sync point
+      was not advanced. Reopening the dropdown still defaults to **Since last
+      sync** only if an earlier watermark exists.
+- [ ] Choose **Last week** on the same thread. Older messages inside the last
+      seven days are included even when they were not initially loaded; messages
+      just outside the window are excluded.
+- [ ] Choose **Last day** on a truncated thread. The dropdown reports the
+      loaded-window limitation and the sync does not claim to cover unloaded
+      history. The watermark stays unchanged (time scopes never advance it).
+- [ ] Batch-sync two long threads. Each thread's result shows a truncation/cap
+      status when its history could not be loaded; a stalled load times out and
+      the queue continues to the next thread.
+- [ ] Press **Cancel** during a batch while a long thread is loading. The
+      in-flight thread is not sent with a partial window and the remaining
+      threads are not attempted.
+
+**Recorded manual check (required before release):**
+
+| Field | Value |
+| --- | --- |
+| Thread used (URL / message count) | |
+| Entire thread result | Pass / Fail / Not run |
+| Last week result | Pass / Fail / Not run |
+| Truncation/cap notice shown | Pass / Fail / Not run |
+| Tester and date | |
+
+### 1.10 Expected copy and known inconsistency
 
 The current LinkedIn success notice says **"Synced to Zoho."** (and
 **"Synced to Zoho. Sync point unchanged for this scope."**). The email actually

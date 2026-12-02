@@ -40,6 +40,19 @@ describe('composeJarvisEnvelope', () => {
     expect(envelope.body).toContain('hey');
   });
 
+  it('carries the history-truncated flag without changing the body', () => {
+    const complete = composeJarvisEnvelope({ ...base, messages: [message({})] });
+    const partial = composeJarvisEnvelope({
+      ...base,
+      messages: [message({})],
+      historyTruncated: true,
+    });
+
+    expect(partial.historyTruncated).toBe(true);
+    expect(complete.historyTruncated).toBeUndefined();
+    expect(partial.body).toBe(complete.body);
+  });
+
   it('reports the last included message fingerprint and compose epoch', () => {
     const last = message({ fingerprint: 'f'.repeat(64) });
     const envelope = composeJarvisEnvelope({

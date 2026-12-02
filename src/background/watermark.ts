@@ -13,8 +13,16 @@ const MAX_COMPOSE_FUTURE_MS = 5 * 60 * 1000;
 
 export type AdvanceWatermarkResult =
   | { status: 'advanced' }
-  | { status: 'skipped'; reason: 'scope' | 'invalid' | 'newer' }
+  | { status: 'skipped'; reason: 'scope' | 'invalid' | 'newer' | 'history-truncated' }
   | { status: 'failed'; error: StorageError };
+
+export interface AdvanceWatermarkOptions {
+  /**
+   * The send covered only the loaded window of a long thread. Advancing would
+   * move the boundary past messages that were never sent, so it is skipped.
+   */
+  historyTruncated?: boolean;
+}
 
 /**
  * Read the stored watermark for a conversation.
@@ -112,9 +120,13 @@ export async function advanceWatermarkForScope(
   fingerprint: string | null | undefined,
   composedAtEpochMs: number,
   lastMessageTimestampMs?: number | null,
+  options: AdvanceWatermarkOptions = {},
 ): Promise<AdvanceWatermarkResult> {
   if (!shouldAdvanceWatermark(scope)) {
     return { status: 'skipped', reason: 'scope' };
+  }
+  if (options.historyTruncated) {
+    return { status: 'skipped', reason: 'history-truncated' };
   }
   return advanceWatermark(
     contactUrl,
