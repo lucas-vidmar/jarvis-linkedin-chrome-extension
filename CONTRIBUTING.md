@@ -139,15 +139,19 @@ intentionally defensive; preserve those protections when editing selectors.
 ### LinkedIn
 
 Selectors are centralized in `SELECTORS` in
-[`src/content/detect-conversation.ts`](src/content/detect-conversation.ts).
-That object covers:
+[`src/content/selectors.ts`](src/content/selectors.ts). That is the single source
+of truth for LinkedIn DOM selectors; extension-owned `[data-jarvis-*]`
+selectors may stay next to the UI that owns them. The object covers:
 
 - thread roots and title/roster clusters;
-- participant profile links, names, and avatars;
+- participant profile links, names, avatars, and headline/subtitle text;
 - the current user's profile link and display name;
 - message day groups, message rows, message text, timestamps, and the marker
   that distinguishes the contact's messages from yours;
-- the action-row target where the sync button is mounted.
+- the message-list scroll container, loading sentinel, and text-cleanup nodes;
+- the action-row target where the sync button is mounted;
+- conversation-list containers, rows, thread links, titles, avatars, group
+  indicators, and the checkbox-overlay mount point used by bulk sync.
 
 When updating:
 
@@ -160,9 +164,12 @@ When updating:
 4. Keep the two-pass stability check, debounced `MutationObserver`, and
    URL-driven teardown. A selector change that remounts on every DOM mutation
    will make the UI flicker.
-5. Add or update a DOM test for the new structure (a new
-   `detect-conversation.test.ts` is a reasonable home) and run the LinkedIn
-   section of [docs/manual-qa.md](docs/manual-qa.md) against a real thread.
+5. Put every new LinkedIn selector in `src/content/selectors.ts`, then add or
+   update a DOM test and fixture for the new structure
+   (`detect-conversation.test.ts` and `conversation-list.test.ts` are
+   reasonable homes). Fixtures intentionally use literal markup so selector
+   drift fails the test. Run the LinkedIn section of
+   [docs/manual-qa.md](docs/manual-qa.md) against a real thread.
 
 ### Zoho
 

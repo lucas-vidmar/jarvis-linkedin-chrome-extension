@@ -1,43 +1,8 @@
+import { SELECTORS } from '@/content/selectors';
+
 const LINKEDIN_ORIGIN = 'https://www.linkedin.com';
 
-export const SELECTORS = {
-  threadRoots: [
-    'main .msg-thread',
-    '.msg-thread',
-  ],
-  rosterClusters: [
-    '.msg-title-bar',
-  ],
-  selfSource: '.global-nav__me a[href*="/in/"]',
-  selfName: '.global-nav__me img[alt]',
-  participantLinks: 'a.msg-thread__link-to-profile, a[href*="/in/"]',
-  participantNames: ['h2.msg-entity-lockup__entity-title', 'span.msg-entity-lockup__entity-title'],
-  participantAvatars: 'img[alt]',
-  actionRowTargets: [
-    '.msg-title-bar__title-bar-title',
-  ],
-  messageDayGroups: [
-    '.msg-s-message-list__event',
-  ],
-  messageDayHeader: ['time.msg-s-message-list__time-heading'],
-  messageRows: [
-    '.msg-s-event-listitem',
-  ],
-  messageText: [
-    'p.msg-s-event-listitem__body',
-  ],
-  messageTimestamp: ['time.msg-s-message-group__timestamp'],
-  contactMessageMarkers: [
-    '.msg-s-event-listitem--other',
-  ],
-} as const;
-
 const RESERVED_THREAD_SEGMENTS = new Set(['new', 'list', 'archive', 'index']);
-
-const SUBTITLE_SELECTORS = [
-  '.msg-entity-lockup__entity-subtitle',
-  '.msg-entity-lockup__entity-detail',
-];
 
 export interface ContactRef {
   contactName: string;
@@ -62,20 +27,29 @@ interface RosterResult {
 let selfSlug: string | null = null;
 let mismatchState: { url: string; misses: number } | null = null;
 
-export function isConversationThread(url: string): boolean {
+/**
+ * Extract the id from a `/messaging/thread/<id>/` URL, or null when the URL is
+ * not a concrete thread. Reserved segments (`new`, `list`, ...) are routes, not
+ * thread ids, so they are rejected here as well as by `isConversationThread`.
+ */
+export function getThreadId(url: string): string | null {
   let parsed: URL;
   try {
     parsed = new URL(url);
   } catch {
-    return false;
+    return null;
   }
   const segments = parsed.pathname.split('/').filter(Boolean);
-  if (segments.length < 3) return false;
-  if (segments[0] !== 'messaging' || segments[1] !== 'thread') return false;
+  if (segments.length < 3) return null;
+  if (segments[0] !== 'messaging' || segments[1] !== 'thread') return null;
   const threadId = segments[2];
-  if (!threadId) return false;
-  if (RESERVED_THREAD_SEGMENTS.has(threadId.toLowerCase())) return false;
-  return true;
+  if (!threadId) return null;
+  if (RESERVED_THREAD_SEGMENTS.has(threadId.toLowerCase())) return null;
+  return threadId;
+}
+
+export function isConversationThread(url: string): boolean {
+  return getThreadId(url) !== null;
 }
 
 export function isVisible(element: Element): boolean {
@@ -172,7 +146,12 @@ function pushProfileReference(
   refs.push({ slug, url, element });
 }
 
-function looksLikeParticipantList(nameText: string): boolean {
+/**
+ * Group-name heuristic shared with conversation-list rows. A comma alone is not
+ * enough (credentials such as "Ryan McPherson, CFA, FRM" are one person), so
+ * require two multi-word segments or an explicit "You, ..." prefix.
+ */
+export function looksLikeParticipantList(nameText: string): boolean {
   // "You, Ada Lovelace" or "You and Ada Lovelace" is a group thread.
   if (/^You\s*(?:,|and\b)/i.test(nameText)) return true;
 
@@ -209,15 +188,20 @@ function participantNameText(cluster: HTMLElement): string {
 
 function stripSubtitleText(node: HTMLElement): string {
   const copy = node.cloneNode(true) as HTMLElement;
-  for (const selector of SUBTITLE_SELECTORS) {
+  for (const selector of SELECTORS.threadSubtitles) {
     copy.querySelectorAll(selector).forEach((subtitle) => subtitle.remove());
   }
   return copy.textContent ?? '';
 }
 
+/** "+2" and "3 others" markers, shared with conversation-list row detection. */
+export function hasGroupTextIndicator(text: string): boolean {
+  return /\+[ ]?\d|\b\d+[ ]+(more|others?)\b/i.test(text);
+}
+
 function hasGroupIndicator(cluster: HTMLElement): boolean {
   const clusterText = collapseWhitespace(cluster.textContent);
-  if (/\+[ ]?\d|\b\d+[ ]+(more|others?)\b/i.test(clusterText)) {
+  if (hasGroupTextIndicator(clusterText)) {
     return true;
   }
 
@@ -263,7 +247,7 @@ function findContactName(element: Element): string {
       return name.slice(0, 120);
     }
   }
-  const alt = element.querySelector('img[alt]')?.getAttribute('alt');
+  const alt = element.querySelector(SELECTORS.participantAvatars)?.getAttribute('alt');
   if (alt) {
     return stripEmoji(collapseWhitespace(alt)).slice(0, 120);
   }

@@ -1,4 +1,5 @@
-import { SELECTORS, type ContactRef } from '@/content/detect-conversation';
+import type { ContactRef } from '@/content/detect-conversation';
+import { SELECTORS } from '@/content/selectors';
 
 const SYNC_BUTTON_SELECTOR = '[data-jarvis-sync-button]';
 const STYLE_ELEMENT_ID = 'jarvis-sync-styles';
