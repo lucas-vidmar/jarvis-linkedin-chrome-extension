@@ -16,6 +16,7 @@ import type {
 } from '@/content/bulk-sync-types';
 import { BULK_SYNC_EVENT } from '@/content/bulk-sync-types';
 import { getSelectedThreadIds, subscribeToBulkSelection } from '@/content/bulk-selection';
+import { getAuthStatus } from '@/content/auth-status';
 import { getConversationRowTitle } from '@/content/conversation-list';
 import { extractMessages } from '@/content/extract-messages';
 import { readWatermark } from '@/content/read-watermark';
@@ -48,6 +49,17 @@ import type { WatermarkValue } from '@/shared/watermark';
 export const BULK_DELAY_MIN_MS = 500;
 export const BULK_DELAY_MAX_MS = 1500;
 
+/** User-facing copy for the bulk auth prompt (#15 may replace the visual). */
+export const BULK_AUTH_REQUIRED_MESSAGE =
+  'Connect Google before syncing. Bulk sync is paused so no Gmail tabs are opened.';
+export const BULK_AUTH_LOST_MESSAGE =
+  'Google sign-in expired, so bulk sync stopped. Reconnect, then retry the failed conversations.';
+
+export interface BulkAuthStatus {
+  connected: boolean;
+  email?: string;
+}
+
 export interface BulkSyncDependencies {
   /** Read the sidebar row before navigation so the wait can verify identity. */
   captureThreadIdentity: (threadId: string) => ThreadIdentity | null;
@@ -56,6 +68,8 @@ export interface BulkSyncDependencies {
     threadId: string,
     expectedIdentity: ThreadIdentity | null,
   ) => Promise<ThreadContext>;
+  /** Non-interactive Google auth check; must succeed before the batch starts. */
+  checkAuthStatus: () => Promise<BulkAuthStatus>;
   readWatermark: (contactUrl: string) => Promise<WatermarkValue | null>;
   extractMessages: (
     root: HTMLElement,
@@ -84,6 +98,7 @@ const defaultDependencies: BulkSyncDependencies = {
   },
   awaitThread: (threadId, expectedIdentity) =>
     waitForThreadReady(threadId, { expectedIdentity }),
+  checkAuthStatus: getAuthStatus,
   readWatermark,
   extractMessages,
   syncConversation,
@@ -310,12 +325,66 @@ function safeDescribeThread(deps: BulkSyncDependencies, threadId: string): strin
   }
 }
 
+function authFailureOutcome(): BulkThreadOutcome {
+  return {
+    status: 'failed',
+    error: {
+      code: 'AUTH_FAILED',
+      message: 'Google sign-in is required. Reconnect and retry these conversations.',
+      retryable: true,
+    },
+  };
+}
+
+/**
+ * Run `GET_AUTH_STATUS` before anything is opened or sent. Returns the
+ * auth-required snapshot when the batch must not start, or null to proceed.
+ */
+async function runAuthPreflight(
+  threadIds: string[],
+  deps: BulkSyncDependencies,
+): Promise<BulkSyncSnapshot | null> {
+  dispatchBulkSession({ type: 'auth-checking' });
+  emitBulkSyncEvent({ type: 'auth-check-started' });
+
+  let status: BulkAuthStatus | null = null;
+  try {
+    status = await deps.checkAuthStatus();
+  } catch {
+    // A failed status check is not proof of a connection; never start blind.
+    status = null;
+  }
+
+  if (!status?.connected) {
+    dispatchBulkSession({ type: 'auth-required', stage: 'preflight' });
+    emitBulkSyncEvent({
+      type: 'auth-required',
+      stage: 'preflight',
+      threadId: null,
+      threadIds: [...threadIds],
+      message: BULK_AUTH_REQUIRED_MESSAGE,
+    });
+    return getBulkSyncSnapshot();
+  }
+
+  const email = status.email?.trim() || undefined;
+  dispatchBulkSession({ type: 'auth-connected', email });
+  emitBulkSyncEvent({ type: 'auth-connected', ...(email ? { email } : {}) });
+  return null;
+}
+
 async function runBatch(
   threadIds: string[],
   scope: ScopeId,
   deps: BulkSyncDependencies,
 ): Promise<BulkSyncSnapshot> {
+  const authAbortSnapshot = await runAuthPreflight(threadIds, deps);
+  if (authAbortSnapshot !== null) return authAbortSnapshot;
+
+  dispatchBulkSession({ type: 'start', threadIds });
   emitBulkSyncEvent({ type: 'batch-started', threadIds: [...threadIds], scope });
+
+  let authFailureThreadId: string | null = null;
 
   try {
     for (let index = 0; index < threadIds.length; index += 1) {
@@ -342,6 +411,13 @@ async function runBatch(
         outcome,
       });
 
+      // An expired token is global, not thread-specific. Stop immediately so
+      // the batch does not fail N times or open a compose tab per thread.
+      if (outcome.status === 'failed' && outcome.error.code === 'AUTH_FAILED') {
+        authFailureThreadId = threadId;
+        break;
+      }
+
       // Cancellation takes effect between conversations: the in-flight one
       // above was allowed to finish, the next one is never opened.
       if (cancellationRequested) break;
@@ -355,13 +431,16 @@ async function runBatch(
     // can only come from pacing or a progress listener; stop the batch and let
     // the finally block mark the untouched threads not-attempted.
   } finally {
-    // Anything the loop did not reach (cancellation or a catastrophic error)
-    // is explicitly not attempted so the summary cannot imply success.
+    // Anything the loop did not reach is explicitly recorded so the summary
+    // cannot imply success. After an auth failure the untouched threads are
+    // failed (not `not-attempted`) so Retry Failed re-runs all of them after
+    // the user reconnects.
     const state = getBulkSessionState();
     for (let index = 0; index < threadIds.length; index += 1) {
       const threadId = threadIds[index]!;
       if (state.results[threadId]) continue;
-      const outcome: BulkThreadOutcome = { status: 'not-attempted' };
+      const outcome: BulkThreadOutcome =
+        authFailureThreadId === null ? { status: 'not-attempted' } : authFailureOutcome();
       dispatchBulkSession({ type: 'thread-finished', threadId, outcome });
       emitBulkSyncEvent({
         type: 'thread-finished',
@@ -369,6 +448,17 @@ async function runBatch(
         index,
         total: threadIds.length,
         outcome,
+      });
+    }
+
+    if (authFailureThreadId !== null) {
+      dispatchBulkSession({ type: 'auth-required', stage: 'mid-batch' });
+      emitBulkSyncEvent({
+        type: 'auth-required',
+        stage: 'mid-batch',
+        threadId: authFailureThreadId,
+        threadIds: [...threadIds],
+        message: BULK_AUTH_LOST_MESSAGE,
       });
     }
     dispatchBulkSession({ type: 'complete' });
@@ -449,7 +539,8 @@ export function startBulkSync(options: StartBulkSyncOptions = {}): BulkSyncStart
   const scope = options.scope ?? 'since-last-sync';
   const deps = resolveDependencies(options.deps);
   cancellationRequested = false;
-  dispatchBulkSession({ type: 'start', threadIds });
+  // `runBatch` dispatches `start` only after the auth preflight passes, so a
+  // disconnected user never sees the session enter `syncing`.
 
   const completion = runBatch(threadIds, scope, deps).finally(() => {
     endBulkSync();

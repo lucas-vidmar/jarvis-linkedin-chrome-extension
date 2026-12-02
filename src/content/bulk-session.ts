@@ -1,4 +1,5 @@
 import type {
+  BulkAuthStage,
   BulkSessionPhase,
   BulkSessionState,
   BulkSyncCounts,
@@ -25,6 +26,9 @@ import type {
 
 export type BulkSessionAction =
   | { type: 'selection-changed'; threadIds: string[] }
+  | { type: 'auth-checking' }
+  | { type: 'auth-connected'; email?: string }
+  | { type: 'auth-required'; stage: BulkAuthStage }
   | { type: 'start'; threadIds: string[] }
   | { type: 'thread-started'; threadId: string }
   | { type: 'thread-finished'; threadId: string; outcome: BulkThreadOutcome }
@@ -44,6 +48,7 @@ export function createBulkSessionState(): BulkSessionState {
     threadIds: [],
     currentThreadId: null,
     results: {},
+    auth: { state: 'unknown' },
   };
 }
 
@@ -69,6 +74,35 @@ export function reduceBulkSession(
       return { ...state, phase, threadIds, currentThreadId: null };
     }
 
+    case 'auth-checking': {
+      if (state.auth.state === 'checking') return state;
+      return { ...state, auth: { state: 'checking' } };
+    }
+
+    case 'auth-connected': {
+      const email = action.email?.trim();
+      if (
+        state.auth.state === 'connected' &&
+        state.auth.email === (email || undefined)
+      ) {
+        return state;
+      }
+      return {
+        ...state,
+        auth: email ? { state: 'connected', email } : { state: 'connected' },
+      };
+    }
+
+    case 'auth-required': {
+      if (state.auth.state === 'required' && state.auth.stage === action.stage) {
+        return state;
+      }
+      return {
+        ...state,
+        auth: { state: 'required', stage: action.stage },
+      };
+    }
+
     case 'start': {
       if (state.phase === 'syncing' || state.phase === 'cancelling') return state;
       const threadIds = uniqueIds(action.threadIds);
@@ -78,6 +112,7 @@ export function reduceBulkSession(
         threadIds,
         currentThreadId: null,
         results: {},
+        auth: state.auth,
       };
     }
 

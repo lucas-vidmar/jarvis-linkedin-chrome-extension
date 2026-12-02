@@ -12,6 +12,26 @@ import type { ScopeId } from '@/shared/scopes';
 
 export type BulkSessionPhase = 'idle' | 'selecting' | 'syncing' | 'cancelling' | 'complete';
 
+/** Where a batch needed Google auth: before it started, or while it was running. */
+export type BulkAuthStage = 'preflight' | 'mid-batch';
+
+/**
+ * Auth state exposed for the bulk UI (#15).
+ *
+ * `checking` is emitted while `GET_AUTH_STATUS` is in flight; `required` means
+ * the batch stopped and the user must connect Google before retrying. The
+ * queue owns the state, not the visual prompt.
+ */
+export type BulkAuthState = 'unknown' | 'checking' | 'connected' | 'required';
+
+export interface BulkAuthSnapshot {
+  state: BulkAuthState;
+  /** Present only for `preflight`/`mid-batch` auth failures. */
+  stage?: BulkAuthStage;
+  /** Authenticated Google account, when the status check returned one. */
+  email?: string;
+}
+
 export type BulkThreadOutcome =
   | {
       status: 'synced';
@@ -42,6 +62,7 @@ export interface BulkSessionState {
   threadIds: string[];
   currentThreadId: string | null;
   results: Record<string, BulkThreadOutcome>;
+  auth: BulkAuthSnapshot;
 }
 
 export interface BulkSyncSnapshot extends BulkSessionState {
@@ -53,6 +74,17 @@ export interface BulkSyncSnapshot extends BulkSessionState {
  * visual UI of its own.
  */
 export type BulkSyncEvent =
+  | { type: 'auth-check-started' }
+  | { type: 'auth-connected'; email?: string }
+  | {
+      type: 'auth-required';
+      stage: BulkAuthStage;
+      /** Thread whose send hit `AUTH_FAILED`; null for the preflight. */
+      threadId: string | null;
+      /** Threads the batch owned when auth failed, including not-yet-run ones. */
+      threadIds: string[];
+      message: string;
+    }
   | { type: 'batch-started'; threadIds: string[]; scope: ScopeId }
   | {
       type: 'thread-started';

@@ -1,6 +1,8 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  BULK_AUTH_LOST_MESSAGE,
+  BULK_AUTH_REQUIRED_MESSAGE,
   BULK_DELAY_MAX_MS,
   BULK_DELAY_MIN_MS,
   bulkDelayMs,
@@ -41,7 +43,12 @@ const FINGERPRINT_B = 'b'.repeat(64);
 interface Harness {
   deps: BulkSyncDependencies;
   opens: string[];
-  sends: Array<{ contactUrl: string; texts: string[]; scope: string }>;
+  sends: Array<{
+    contactUrl: string;
+    texts: string[];
+    scope: string;
+    allowDraftFallback?: boolean;
+  }>;
   delays: number[];
   readWatermarks: string[];
   activeSends: number;
@@ -80,6 +87,7 @@ function makeHarness(overrides: Partial<BulkSyncDependencies> = {}): Harness {
       contact: contactFor(threadId),
       group: false,
     }),
+    checkAuthStatus: async () => ({ connected: true }),
     readWatermark: async (contactUrl) => {
       readWatermarks.push(contactUrl);
       return null;
@@ -92,6 +100,7 @@ function makeHarness(overrides: Partial<BulkSyncDependencies> = {}): Harness {
         contactUrl: args.contact.contactUrl,
         texts: (args.messages ?? []).map((entry) => entry.text),
         scope: args.scope,
+        allowDraftFallback: args.allowDraftFallback,
       });
       await Promise.resolve();
       activeSends -= 1;
@@ -180,6 +189,8 @@ describe('bulk sync queue sequencing', () => {
     expect(snapshot.phase).toBe('complete');
 
     expect(events.map((event) => event.type)).toEqual([
+      'auth-check-started',
+      'auth-connected',
       'batch-started',
       'thread-started',
       'thread-finished',
@@ -444,6 +455,215 @@ describe('bulk sync failures and skips', () => {
       status: 'skipped',
       reason: 'no-new-messages',
     });
+  });
+});
+
+describe('bulk auth preflight', () => {
+  it('aborts before opening or sending when Google is disconnected', async () => {
+    const events: BulkSyncEvent[] = [];
+    subscribeToBulkSyncEvents((event) => events.push(event));
+    let checks = 0;
+    const harness = makeHarness({
+      checkAuthStatus: async () => {
+        checks += 1;
+        return { connected: false };
+      },
+    });
+
+    const snapshot = await completionOf(
+      startBulkSync({ threadIds: ['2-a', '2-b'], deps: harness.deps }),
+    );
+
+    expect(checks).toBe(1);
+    expect(harness.opens).toEqual([]);
+    expect(harness.sends).toEqual([]);
+    expect(harness.readWatermarks).toEqual([]);
+    expect(events.map((event) => event.type)).toEqual([
+      'auth-check-started',
+      'auth-required',
+    ]);
+    expect(events[1]).toMatchObject({
+      type: 'auth-required',
+      stage: 'preflight',
+      threadId: null,
+      threadIds: ['2-a', '2-b'],
+      message: BULK_AUTH_REQUIRED_MESSAGE,
+    });
+    expect(snapshot.auth).toMatchObject({
+      state: 'required',
+      stage: 'preflight',
+    });
+    expect(snapshot.phase).not.toBe('syncing');
+    expect(snapshot.counts).toMatchObject({
+      synced: 0,
+      failed: 0,
+      notAttempted: 0,
+    });
+    expect(isBulkSyncActive()).toBe(false);
+  });
+
+  it('does not start when the status check itself fails', async () => {
+    const harness = makeHarness({
+      checkAuthStatus: async () => {
+        throw new Error('background unavailable');
+      },
+    });
+
+    const snapshot = await completionOf(
+      startBulkSync({ threadIds: ['2-a'], deps: harness.deps }),
+    );
+
+    expect(harness.opens).toEqual([]);
+    expect(harness.sends).toEqual([]);
+    expect(snapshot.auth).toMatchObject({
+      state: 'required',
+      stage: 'preflight',
+    });
+  });
+
+  it('proceeds normally when Google is connected', async () => {
+    const events: BulkSyncEvent[] = [];
+    subscribeToBulkSyncEvents((event) => events.push(event));
+    const harness = makeHarness({
+      checkAuthStatus: async () => ({ connected: true, email: 'ada@example.com' }),
+    });
+
+    const snapshot = await completionOf(
+      startBulkSync({ threadIds: ['2-a'], deps: harness.deps }),
+    );
+
+    expect(harness.opens).toEqual(['2-a']);
+    expect(harness.sends).toHaveLength(1);
+    expect(events.map((event) => event.type)).toEqual([
+      'auth-check-started',
+      'auth-connected',
+      'batch-started',
+      'thread-started',
+      'thread-finished',
+      'batch-completed',
+    ]);
+    expect(snapshot.auth).toEqual({
+      state: 'connected',
+      email: 'ada@example.com',
+    });
+    expect(snapshot.counts).toMatchObject({ synced: 1 });
+  });
+});
+
+describe('bulk auth failure during a batch', () => {
+  it('stops at the first AUTH_FAILED and marks the rest failed for retry', async () => {
+    const events: BulkSyncEvent[] = [];
+    subscribeToBulkSyncEvents((event) => events.push(event));
+    const harness = makeHarness({
+      syncConversation: async (args) => {
+        harness.sends.push({
+          contactUrl: args.contact.contactUrl,
+          texts: (args.messages ?? []).map((entry) => entry.text),
+          scope: args.scope,
+          allowDraftFallback: args.allowDraftFallback,
+        });
+        if (args.contact.contactUrl.endsWith('/2-b')) {
+          return {
+            status: 'failed',
+            error: {
+              code: 'AUTH_FAILED',
+              message: 'Not connected to Google.',
+              retryable: true,
+            },
+          };
+        }
+        return { status: 'synced', messageCount: 1, watermarkAdvanced: true };
+      },
+    });
+
+    const snapshot = await completionOf(
+      startBulkSync({ threadIds: ['2-a', '2-b', '2-c'], deps: harness.deps }),
+    );
+
+    // 2-c is never opened: the batch stops at the in-flight auth failure.
+    expect(harness.opens).toEqual(['2-a', '2-b']);
+    expect(harness.sends).toHaveLength(2);
+    // Bulk sends never request the Gmail compose fallback, so one auth
+    // failure cannot open a tab per thread.
+    expect(
+      harness.sends.every((send) => send.allowDraftFallback === false),
+    ).toBe(true);
+    expect(snapshot.results['2-a']).toMatchObject({ status: 'synced' });
+    expect(snapshot.results['2-b']).toMatchObject({
+      status: 'failed',
+      error: { code: 'AUTH_FAILED' },
+    });
+    expect(snapshot.results['2-c']).toMatchObject({
+      status: 'failed',
+      error: { code: 'AUTH_FAILED' },
+    });
+    expect(snapshot.counts).toMatchObject({
+      total: 3,
+      synced: 1,
+      failed: 2,
+      notAttempted: 0,
+    });
+    expect(snapshot.auth).toMatchObject({
+      state: 'required',
+      stage: 'mid-batch',
+    });
+    expect(snapshot.phase).toBe('complete');
+    const authEvent = events.find((event) => event.type === 'auth-required');
+    expect(authEvent).toMatchObject({
+      type: 'auth-required',
+      stage: 'mid-batch',
+      threadId: '2-b',
+      threadIds: ['2-a', '2-b', '2-c'],
+      message: BULK_AUTH_LOST_MESSAGE,
+    });
+    expect(isBulkSyncActive()).toBe(false);
+  });
+
+  it('retries only the affected threads after reconnecting', async () => {
+    let connected = true;
+    let tokenExpired = true;
+    const harness = makeHarness({
+      checkAuthStatus: async () => ({ connected }),
+      syncConversation: async (args) => {
+        harness.sends.push({
+          contactUrl: args.contact.contactUrl,
+          texts: (args.messages ?? []).map((entry) => entry.text),
+          scope: args.scope,
+          allowDraftFallback: args.allowDraftFallback,
+        });
+        if (tokenExpired && args.contact.contactUrl.endsWith('/2-b')) {
+          return {
+            status: 'failed',
+            error: {
+              code: 'AUTH_FAILED',
+              message: 'Not connected to Google.',
+              retryable: true,
+            },
+          };
+        }
+        return { status: 'synced', messageCount: 1, watermarkAdvanced: true };
+      },
+    });
+
+    const first = await completionOf(
+      startBulkSync({ threadIds: ['2-a', '2-b', '2-c'], deps: harness.deps }),
+    );
+    expect(first.counts).toMatchObject({ synced: 1, failed: 2 });
+    expect(first.auth).toMatchObject({ state: 'required', stage: 'mid-batch' });
+
+    harness.opens.length = 0;
+    harness.sends.length = 0;
+    tokenExpired = false;
+
+    const retry = await completionOf(retryFailedBulkSync({ deps: harness.deps }));
+
+    expect(harness.opens).toEqual(['2-b', '2-c']);
+    expect(harness.sends.map((send) => send.contactUrl)).toEqual([
+      'https://www.linkedin.com/in/2-b',
+      'https://www.linkedin.com/in/2-c',
+    ]);
+    expect(retry.counts).toMatchObject({ total: 2, synced: 2, failed: 0 });
+    expect(retry.auth).toMatchObject({ state: 'connected' });
   });
 });
 
