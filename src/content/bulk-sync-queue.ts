@@ -33,9 +33,11 @@ import {
   tryBeginBulkSync,
 } from '@/content/sync-lock';
 import {
+  captureThreadIdentity,
   findThreadRow,
   openConversationThread,
   waitForThreadReady,
+  type ThreadIdentity,
 } from '@/content/thread-navigation';
 import type { ComposerMessage } from '@/shared/composer';
 import type { AppError } from '@/shared/messages';
@@ -47,8 +49,13 @@ export const BULK_DELAY_MIN_MS = 500;
 export const BULK_DELAY_MAX_MS = 1500;
 
 export interface BulkSyncDependencies {
+  /** Read the sidebar row before navigation so the wait can verify identity. */
+  captureThreadIdentity: (threadId: string) => ThreadIdentity | null;
   openThread: (threadId: string) => Promise<void>;
-  awaitThread: (threadId: string) => Promise<ThreadContext>;
+  awaitThread: (
+    threadId: string,
+    expectedIdentity: ThreadIdentity | null,
+  ) => Promise<ThreadContext>;
   readWatermark: (contactUrl: string) => Promise<WatermarkValue | null>;
   extractMessages: (
     root: HTMLElement,
@@ -71,10 +78,12 @@ function defaultSleep(timeoutMs: number): Promise<void> {
 }
 
 const defaultDependencies: BulkSyncDependencies = {
+  captureThreadIdentity,
   openThread: async (threadId) => {
     openConversationThread(threadId);
   },
-  awaitThread: waitForThreadReady,
+  awaitThread: (threadId, expectedIdentity) =>
+    waitForThreadReady(threadId, { expectedIdentity }),
   readWatermark,
   extractMessages,
   syncConversation,
@@ -150,6 +159,16 @@ async function processThread(
   scope: ScopeId,
   deps: BulkSyncDependencies,
 ): Promise<BulkThreadOutcome> {
+  // Capture the selected row's identity *before* the click/navigation starts.
+  // LinkedIn can update the URL before replacing the old thread DOM, so this
+  // is the only reliable way to know which contact the new URL should show.
+  let expectedIdentity: ThreadIdentity | null = null;
+  try {
+    expectedIdentity = deps.captureThreadIdentity(threadId);
+  } catch {
+    expectedIdentity = null;
+  }
+
   try {
     await deps.openThread(threadId);
   } catch (error) {
@@ -165,7 +184,7 @@ async function processThread(
 
   let context: ThreadContext;
   try {
-    context = await deps.awaitThread(threadId);
+    context = await deps.awaitThread(threadId, expectedIdentity);
   } catch (error) {
     return {
       status: 'failed',

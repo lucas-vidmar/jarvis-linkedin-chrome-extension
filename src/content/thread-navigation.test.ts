@@ -1,7 +1,9 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  ThreadIdentityMismatchError,
   ThreadLoadTimeoutError,
+  captureThreadIdentity,
   findThreadRow,
   inspectThread,
   navigateToThreadUrl,
@@ -27,20 +29,26 @@ function mountList(): void {
   ]);
 }
 
-function mountThread(): void {
-  document.body.innerHTML = renderThreadWithGroups([
-    {
-      header: 'Today',
-      rows: [
-        {
-          text: 'hello',
-          sender: 'contact',
-          time: '10:00 AM',
-          datetime: '2026-08-14T10:00:00Z',
-        },
-      ],
-    },
-  ]);
+function mountThread(
+  contactName = 'Ada Lovelace',
+  contactHref = 'https://www.linkedin.com/in/ada-lovelace',
+): void {
+  document.body.innerHTML = renderThreadWithGroups(
+    [
+      {
+        header: 'Today',
+        rows: [
+          {
+            text: 'hello',
+            sender: 'contact',
+            time: '10:00 AM',
+            datetime: '2026-08-14T10:00:00Z',
+          },
+        ],
+      },
+    ],
+    { contactName, contactHref },
+  );
 }
 
 beforeEach(() => {
@@ -75,6 +83,7 @@ describe('thread opening', () => {
 
     expect(method).toBe('url');
     expect(navigate).toHaveBeenCalledWith('2-missing');
+    expect(captureThreadIdentity('2-missing')).toBeNull();
   });
 
   it('navigates with pushState and a synthetic popstate', () => {
@@ -170,6 +179,107 @@ describe('thread readiness', () => {
     const context = await promise;
     expect(resolved).toBe(true);
     expect(context.contact?.contactUrl).toBe('https://www.linkedin.com/in/ada-lovelace');
+  });
+
+  it('keeps waiting when the URL matches but the roster still shows the previous thread', async () => {
+    vi.useFakeTimers();
+    mountList();
+    const identity = captureThreadIdentity('2-two');
+    expect(identity).toEqual({
+      contactName: 'grace hopper',
+      contactUrl: null,
+    });
+
+    // SPA race: URL already points at thread B while the DOM still shows A.
+    mountThread('Ada Lovelace', 'https://www.linkedin.com/in/ada-lovelace');
+    setDocumentUrl(THREAD_TWO_URL);
+
+    let resolved = false;
+    const promise = waitForThreadReady('2-two', {
+      expectedIdentity: identity,
+      timeoutMs: 1_000,
+      pollIntervalMs: 100,
+    }).then((context) => {
+      resolved = true;
+      return context;
+    });
+
+    await vi.advanceTimersByTimeAsync(300);
+    expect(resolved).toBe(false);
+
+    // Only once the roster actually changes to B may the wait resolve.
+    mountThread('Grace Hopper', 'https://www.linkedin.com/in/grace-hopper');
+    await vi.advanceTimersByTimeAsync(100);
+
+    const context = await promise;
+    expect(context.contact?.contactName).toBe('Grace Hopper');
+    expect(context.contact?.contactUrl).toBe('https://www.linkedin.com/in/grace-hopper');
+  });
+
+  it('captures the row profile URL and requires it when present', async () => {
+    vi.useFakeTimers();
+    mountList();
+    const row = findThreadRow('2-two');
+    if (!row) throw new Error('missing fixture row');
+    row.row.insertAdjacentHTML(
+      'beforeend',
+      '<a href="https://www.linkedin.com/in/grace-hopper/">profile</a>',
+    );
+
+    const identity = captureThreadIdentity('2-two');
+    expect(identity).toEqual({
+      contactName: 'grace hopper',
+      contactUrl: 'https://www.linkedin.com/in/grace-hopper',
+    });
+
+    mountThread('Grace Hopper', 'https://www.linkedin.com/in/ada-lovelace');
+    setDocumentUrl(THREAD_TWO_URL);
+
+    const promise = waitForThreadReady('2-two', {
+      expectedIdentity: identity,
+      timeoutMs: 300,
+      pollIntervalMs: 100,
+    });
+    const assertion = expect(promise).rejects.toBeInstanceOf(ThreadIdentityMismatchError);
+    await vi.advanceTimersByTimeAsync(400);
+    await assertion;
+  });
+
+  it('reports THREAD_IDENTITY_MISMATCH when the roster never changes', async () => {
+    vi.useFakeTimers();
+    mountList();
+    const identity = captureThreadIdentity('2-two');
+    mountThread('Ada Lovelace', 'https://www.linkedin.com/in/ada-lovelace');
+    setDocumentUrl(THREAD_TWO_URL);
+
+    const promise = waitForThreadReady('2-two', {
+      expectedIdentity: identity,
+      timeoutMs: 300,
+      pollIntervalMs: 100,
+    });
+    const assertion = expect(promise).rejects.toMatchObject({
+      name: 'ThreadIdentityMismatchError',
+      code: 'THREAD_IDENTITY_MISMATCH',
+      threadId: '2-two',
+    });
+    await vi.advanceTimersByTimeAsync(400);
+    await assertion;
+  });
+
+  it('falls back to URL/DOM readiness when the row has no identity signals', async () => {
+    vi.useFakeTimers();
+    mountThread();
+    setDocumentUrl(THREAD_ONE_URL);
+
+    const promise = waitForThreadReady('2-one', {
+      expectedIdentity: { contactName: null, contactUrl: null },
+      timeoutMs: 300,
+      pollIntervalMs: 100,
+    });
+    await vi.advanceTimersByTimeAsync(100);
+
+    const context = await promise;
+    expect(context.contact?.contactName).toBe('Ada Lovelace');
   });
 
   it('recognizes a group thread as ready and returns no contact', async () => {

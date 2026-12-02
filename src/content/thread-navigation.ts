@@ -5,10 +5,13 @@ import {
   getThreadId,
   isGroupThread,
   isVisible,
+  normalizeContactName,
+  normalizeProfileUrl,
   rosterSignature,
 } from '@/content/detect-conversation';
 import {
   findConversationListRows,
+  getConversationRowTitle,
   type ConversationListRow,
 } from '@/content/conversation-list';
 import { SELECTORS } from '@/content/selectors';
@@ -42,6 +45,28 @@ export class ThreadReadError extends Error {
   }
 }
 
+/**
+ * The URL and DOM looked ready, but the roster belonged to a different
+ * conversation than the selected row. Waiting for the identity to change timed
+ * out; the queue must not sync this thread.
+ */
+export class ThreadIdentityMismatchError extends Error {
+  readonly code = 'THREAD_IDENTITY_MISMATCH';
+  readonly threadId: string;
+  readonly timeoutMs: number;
+  readonly expectedIdentity: ThreadIdentity;
+
+  constructor(threadId: string, timeoutMs: number, expectedIdentity: ThreadIdentity) {
+    super(
+      `Thread ${threadId} did not switch to the selected conversation within ${timeoutMs}ms.`,
+    );
+    this.name = 'ThreadIdentityMismatchError';
+    this.threadId = threadId;
+    this.timeoutMs = timeoutMs;
+    this.expectedIdentity = expectedIdentity;
+  }
+}
+
 export function threadUrl(threadId: string): string {
   return `${LINKEDIN_ORIGIN}/messaging/thread/${encodeURIComponent(threadId)}/`;
 }
@@ -52,6 +77,40 @@ export function findThreadRow(
   doc: Document = document,
 ): ConversationListRow | null {
   return findConversationListRows(doc).find((row) => row.threadId === threadId) ?? null;
+}
+
+/**
+ * Expected identity captured from the selected sidebar row before opening it.
+ *
+ * Both fields are normalized (whitespace/emoji/case for the name, canonical URL
+ * for the profile) so they can be compared directly with `detectConversation`.
+ * A row can carry a title without a profile link; a virtualized row has neither
+ * because it is not rendered.
+ */
+export interface ThreadIdentity {
+  contactName: string | null;
+  contactUrl: string | null;
+}
+
+export function captureThreadIdentity(
+  threadId: string,
+  doc: Document = document,
+): ThreadIdentity | null {
+  const row = findThreadRow(threadId, doc);
+  if (!row) return null;
+
+  const contactName = normalizeContactName(getConversationRowTitle(row.row));
+  const profileLink = row.row.querySelector<HTMLAnchorElement>(
+    SELECTORS.conversationRowProfileLinks,
+  );
+  const contactUrl = normalizeProfileUrl(
+    profileLink?.getAttribute('href') ?? profileLink?.href,
+  );
+
+  return {
+    contactName: contactName || null,
+    contactUrl,
+  };
 }
 
 export interface OpenThreadDependencies {
@@ -188,6 +247,13 @@ export interface WaitForThreadReadyOptions {
   doc?: Document;
   timeoutMs?: number;
   pollIntervalMs?: number;
+  /**
+   * Identity captured from the selected sidebar row before the click. When the
+   * URL matches but the roster still belongs to the previous thread, the wait
+   * keeps polling until the contact matches this identity or times out with
+   * `ThreadIdentityMismatchError`.
+   */
+  expectedIdentity?: ThreadIdentity | null;
   /** Injectable clock, used by fake-timer tests. */
   now?: () => number;
   sleep?: (timeoutMs: number) => Promise<void>;
@@ -197,6 +263,33 @@ function defaultSleep(timeoutMs: number): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, timeoutMs);
   });
+}
+
+/**
+ * Identity matching rules:
+ * - A profile URL on the sidebar row is the strongest signal and must match.
+ * - Otherwise the normalized row title must match the detected contact name.
+ * - With neither signal (virtualized row, or no title/profile link) identity
+ *   cannot be proven, so we fall back to the URL/root/roster/message checks.
+ *   The timeout still bounds the wait; this preserves the legacy behavior for
+ *   rows whose metadata LinkedIn does not render.
+ * - Group threads resolve without a single contact; they are skipped by the
+ *   queue rather than sent, so identity matching does not apply.
+ */
+function matchesExpectedIdentity(
+  expectedIdentity: ThreadIdentity | null,
+  context: ThreadContext,
+): boolean {
+  if (expectedIdentity === null) return true;
+  if (context.group || context.contact === null) return true;
+
+  if (expectedIdentity.contactUrl !== null) {
+    return context.contact.contactUrl === expectedIdentity.contactUrl;
+  }
+  if (expectedIdentity.contactName !== null) {
+    return normalizeContactName(context.contact.contactName) === expectedIdentity.contactName;
+  }
+  return true;
 }
 
 function buildThreadContext(threadId: string, doc: Document): ThreadContext {
@@ -217,8 +310,9 @@ function buildThreadContext(threadId: string, doc: Document): ThreadContext {
 
 /**
  * Wait for the target thread to be fully readable, then resolve its contact.
- * Times out with `ThreadLoadTimeoutError` so one bad thread cannot stall the
- * batch forever; the caller records a failure and moves on.
+ * Times out with `ThreadLoadTimeoutError` when the thread never renders, or
+ * `ThreadIdentityMismatchError` when the URL/DOM are ready but the roster still
+ * shows a different contact. The caller records the failure and moves on.
  */
 export async function waitForThreadReady(
   threadId: string,
@@ -229,14 +323,28 @@ export async function waitForThreadReady(
   const pollIntervalMs = options.pollIntervalMs ?? THREAD_READY_POLL_MS;
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? defaultSleep;
+  const expectedIdentity = options.expectedIdentity ?? null;
   const deadline = now() + timeoutMs;
+  let sawIdentityMismatch = false;
 
   for (;;) {
     if (inspectThread(threadId, doc).ready) {
-      return buildThreadContext(threadId, doc);
+      try {
+        const context = buildThreadContext(threadId, doc);
+        if (matchesExpectedIdentity(expectedIdentity, context)) {
+          return context;
+        }
+        sawIdentityMismatch = true;
+      } catch {
+        // The roster/message DOM changed between the snapshot and the read.
+        // Keep polling instead of failing on a transient re-render.
+      }
     }
     const remaining = deadline - now();
     if (remaining <= 0) {
+      if (sawIdentityMismatch && expectedIdentity !== null) {
+        throw new ThreadIdentityMismatchError(threadId, timeoutMs, expectedIdentity);
+      }
       throw new ThreadLoadTimeoutError(threadId, timeoutMs);
     }
     await sleep(Math.min(pollIntervalMs, remaining));

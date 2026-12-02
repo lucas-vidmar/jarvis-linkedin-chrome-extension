@@ -20,15 +20,23 @@ import {
   isBulkSyncActive,
   isSingleThreadSyncActive,
 } from '@/content/sync-lock';
-import { ThreadLoadTimeoutError } from '@/content/thread-navigation';
+import {
+  ThreadLoadTimeoutError,
+  captureThreadIdentity,
+  waitForThreadReady,
+} from '@/content/thread-navigation';
 import type { ComposerMessage } from '@/shared/composer';
 import type { SyncOutcome } from '@/content/sync-conversation';
-import { resetDom } from '@/content/test-fixtures/linkedin-dom';
+import {
+  renderConversationList,
+  renderThreadWithGroups,
+  resetDom,
+  setDocumentUrl,
+} from '@/content/test-fixtures/linkedin-dom';
 
 const NOW = new Date('2026-08-14T12:00:00Z');
 const FINGERPRINT_A = 'a'.repeat(64);
 const FINGERPRINT_B = 'b'.repeat(64);
-const FINGERPRINT_C = 'c'.repeat(64);
 
 interface Harness {
   deps: BulkSyncDependencies;
@@ -63,6 +71,7 @@ function makeHarness(overrides: Partial<BulkSyncDependencies> = {}): Harness {
   let activeSends = 0;
 
   const deps: BulkSyncDependencies = {
+    captureThreadIdentity: () => null,
     openThread: async (threadId) => {
       opens.push(threadId);
     },
@@ -231,6 +240,141 @@ describe('bulk sync failures and skips', () => {
       error: { code: 'THREAD_LOAD_TIMEOUT' },
     });
     expect(snapshot.counts).toMatchObject({ total: 3, synced: 2, failed: 1 });
+  });
+
+  it('does not sync the previous thread when the URL changes before the roster', async () => {
+    document.body.innerHTML = renderConversationList([
+      { threadId: '2-b', contactName: 'Grace Hopper' },
+    ]);
+
+    const staleThread = () =>
+      renderThreadWithGroups(
+        [
+          {
+            header: 'Today',
+            rows: [
+              {
+                text: 'hello from Ada',
+                sender: 'contact',
+                time: '10:00 AM',
+                datetime: '2026-08-14T10:00:00Z',
+              },
+            ],
+          },
+        ],
+        {
+          contactName: 'Ada Lovelace',
+          contactHref: 'https://www.linkedin.com/in/ada-lovelace',
+        },
+      );
+    const freshThread = () =>
+      renderThreadWithGroups(
+        [
+          {
+            header: 'Today',
+            rows: [
+              {
+                text: 'hello from Grace',
+                sender: 'contact',
+                time: '10:00 AM',
+                datetime: '2026-08-14T10:00:00Z',
+              },
+            ],
+          },
+        ],
+        {
+          contactName: 'Grace Hopper',
+          contactHref: 'https://www.linkedin.com/in/grace-hopper',
+        },
+      );
+
+    let sentContact = '';
+    const harness = makeHarness({
+      captureThreadIdentity,
+      openThread: async () => {
+        document.body.innerHTML = staleThread();
+        setDocumentUrl('https://www.linkedin.com/messaging/thread/2-b/');
+      },
+      awaitThread: (threadId, expectedIdentity) =>
+        waitForThreadReady(threadId, {
+          expectedIdentity,
+          timeoutMs: 1_000,
+          pollIntervalMs: 100,
+        }),
+      syncConversation: async (args) => {
+        sentContact = args.contact.contactUrl;
+        return { status: 'synced', messageCount: 1, watermarkAdvanced: true };
+      },
+    });
+
+    const completion = completionOf(
+      startBulkSync({ threadIds: ['2-b'], deps: harness.deps }),
+    );
+    await vi.advanceTimersByTimeAsync(300);
+    expect(sentContact).toBe('');
+
+    document.body.innerHTML = freshThread();
+    await vi.advanceTimersByTimeAsync(100);
+    const snapshot = await completion;
+
+    expect(sentContact).toBe('https://www.linkedin.com/in/grace-hopper');
+    expect(snapshot.results['2-b']).toMatchObject({ status: 'synced' });
+  });
+
+  it('fails with THREAD_IDENTITY_MISMATCH without sending when the roster never changes', async () => {
+    document.body.innerHTML = renderConversationList([
+      { threadId: '2-b', contactName: 'Grace Hopper' },
+    ]);
+    const send = vi.fn(async () => ({
+      status: 'synced' as const,
+      messageCount: 1,
+      watermarkAdvanced: true,
+    }));
+
+    const harness = makeHarness({
+      captureThreadIdentity,
+      openThread: async () => {
+        document.body.innerHTML = renderThreadWithGroups(
+          [
+            {
+              header: 'Today',
+              rows: [
+                {
+                  text: 'hello from Ada',
+                  sender: 'contact',
+                  time: '10:00 AM',
+                  datetime: '2026-08-14T10:00:00Z',
+                },
+              ],
+            },
+          ],
+          {
+            contactName: 'Ada Lovelace',
+            contactHref: 'https://www.linkedin.com/in/ada-lovelace',
+          },
+        );
+        setDocumentUrl('https://www.linkedin.com/messaging/thread/2-b/');
+      },
+      awaitThread: (threadId, expectedIdentity) =>
+        waitForThreadReady(threadId, {
+          expectedIdentity,
+          timeoutMs: 300,
+          pollIntervalMs: 100,
+        }),
+      syncConversation: send,
+    });
+
+    const completion = completionOf(
+      startBulkSync({ threadIds: ['2-b'], deps: harness.deps }),
+    );
+    await vi.advanceTimersByTimeAsync(400);
+    const snapshot = await completion;
+
+    expect(send).not.toHaveBeenCalled();
+    expect(snapshot.results['2-b']).toMatchObject({
+      status: 'failed',
+      error: { code: 'THREAD_IDENTITY_MISMATCH' },
+    });
   });
 
   it('skips group threads without reading a watermark or sending', async () => {
