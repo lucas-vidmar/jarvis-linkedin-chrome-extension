@@ -2,11 +2,11 @@ import { defineContentScript } from 'wxt/utils/define-content-script';
 import {
   detectConversation,
   findThreadRoot,
-  getSelfName,
   isConversationThread,
   rosterSignature,
   resetSelectorMismatchState,
   resetSelfSlugCache,
+  type ContactRef,
   type ConversationDetection,
 } from '@/content/detect-conversation';
 import {
@@ -21,7 +21,6 @@ import {
   openScopeDropdown,
 } from '@/content/scope-dropdown';
 import { defaultScope, type ScopeId } from '@/shared/scopes';
-import { composeJarvisEnvelope } from '@/shared/composer';
 import { filterMessagesByScope } from '@/shared/scope-filter';
 import { setPendingScope, setPendingEnvelope } from '@/content/sync-state';
 import { extractMessages } from '@/content/extract-messages';
@@ -31,14 +30,17 @@ import {
   isSelectionModeActive,
 } from '@/content/selection-mode';
 import { readWatermark } from '@/content/read-watermark';
-import { readSyncRecipient } from '@/content/read-recipient';
 import { detectThreadTruncation } from '@/content/thread-truncation';
-import { sendSyncEmail } from '@/content/send-sync';
+import {
+  CONVERSATION_READ_FAILED,
+  syncConversation,
+  WATERMARK_READ_FAILED,
+  type SyncOutcome,
+} from '@/content/sync-conversation';
 import { confirmDraftSent, openDraftFallback } from '@/content/draft-fallback';
 import { showSyncError, showSyncInProgress, showSyncPrompt, showSyncSuccess, dismissSyncNotices } from '@/content/sync-notice';
 import { failureReasonLabel } from '@/shared/errors';
 import type { ComposerMessage, JarvisEnvelope } from '@/shared/composer';
-import { resolveCleanProfileUrl } from '@/content/resolve-profile-url';
 import { watchUrlChanges, type UrlWatchTeardown } from '@/content/url-watch';
 
 const OBSERVER_DEBOUNCE_MS = 250;
@@ -71,53 +73,64 @@ function isCurrentThread(contactUrl: string): boolean {
   return detection.kind === 'conversation' && detection.contact.contactUrl === contactUrl;
 }
 
-function runDraftFallback(threadUrl: string, envelope: JarvisEnvelope, scope: ScopeId): void {
+interface SyncRequest {
+  threadRoot: HTMLElement;
+  contact: ContactRef;
+  scope: ScopeId;
+  messages?: ComposerMessage[];
+}
+
+function showDraftPrompt(threadUrl: string, envelope: JarvisEnvelope, scope: ScopeId): void {
+  showSyncPrompt('Draft opened for review. After you send it, confirm here.', [
+    {
+      label: 'Confirm sent',
+      onActivate: () => {
+        if (!isCurrentThread(threadUrl)) {
+          dismissSyncNotices();
+          return;
+        }
+        confirmDraftSent({
+          contactUrl: threadUrl,
+          syncId: crypto.randomUUID(),
+          lastMessageFingerprint: envelope.lastMessageFingerprint,
+          lastMessageTimestampMs: envelope.lastMessageTimestampMs,
+          composedAtEpochMs: envelope.composedAtEpochMs,
+          scope,
+        })
+          .then((result) => {
+            if (!isCurrentThread(threadUrl)) return;
+            showSyncSuccess(
+              result.watermarkAdvanced
+                ? 'Draft confirmed.'
+                : 'Draft confirmed. Sync point unchanged for this scope.',
+            );
+          })
+          .catch((confirmError: { message?: string }) => {
+            if (!isCurrentThread(threadUrl)) return;
+            showSyncError(
+              confirmError?.message?.trim() ||
+                'Could not confirm the draft. Try again.',
+            );
+          });
+      },
+    },
+    {
+      label: 'Dismiss',
+      onActivate: () => {
+        // No confirmation is reported; the watermark never advances (FR-17).
+        dismissSyncNotices();
+      },
+    },
+  ]);
+}
+
+function openDraftAndPrompt(threadUrl: string, envelope: JarvisEnvelope, scope: ScopeId): void {
   if (draftFallbackOpening) return;
   draftFallbackOpening = true;
   openDraftFallback({ contactUrl: threadUrl, envelope })
     .then(() => {
       if (!isCurrentThread(threadUrl)) return;
-      showSyncPrompt('Draft opened for review. After you send it, confirm here.', [
-        {
-          label: 'Confirm sent',
-          onActivate: () => {
-            if (!isCurrentThread(threadUrl)) {
-              dismissSyncNotices();
-              return;
-            }
-            confirmDraftSent({
-              contactUrl: threadUrl,
-              syncId: crypto.randomUUID(),
-              lastMessageFingerprint: envelope.lastMessageFingerprint,
-              lastMessageTimestampMs: envelope.lastMessageTimestampMs,
-              composedAtEpochMs: envelope.composedAtEpochMs,
-              scope,
-            })
-              .then((result) => {
-                if (!isCurrentThread(threadUrl)) return;
-                showSyncSuccess(
-                  result.watermarkAdvanced
-                    ? 'Draft confirmed.'
-                    : 'Draft confirmed. Sync point unchanged for this scope.',
-                );
-              })
-              .catch((confirmError: { message?: string }) => {
-                if (!isCurrentThread(threadUrl)) return;
-                showSyncError(
-                  confirmError?.message?.trim() ||
-                    'Could not confirm the draft. Try again.',
-                );
-              });
-          },
-        },
-        {
-          label: 'Dismiss',
-          onActivate: () => {
-            // No confirmation is reported; the watermark never advances (FR-17).
-            dismissSyncNotices();
-          },
-        },
-      ]);
+      showDraftPrompt(threadUrl, envelope, scope);
     })
     .catch((fallbackError: { message?: string }) => {
       if (!isCurrentThread(threadUrl)) return;
@@ -129,34 +142,42 @@ function runDraftFallback(threadUrl: string, envelope: JarvisEnvelope, scope: Sc
     });
 }
 
-function attemptSend(threadUrl: string, envelope: JarvisEnvelope, scope: ScopeId): Promise<void> {
-  return sendSyncEmail({ contactUrl: threadUrl, envelope, scope })
-    .then((result) => {
-      if (!isCurrentThread(threadUrl)) return;
-      console.log('[jarvis-sync] sent:', result.messageId);
-      if (result.watermarkError) {
-        // Gmail accepted the message, but the sync point did not move. Do not
-        // claim otherwise: a retry will re-send these messages.
-        showSyncError(
-          'Sent, but sync progress could not be saved. Re-syncing may resend these messages.',
-        );
-        return;
-      }
-      showSyncSuccess(
-        result.watermarkAdvanced
-          ? 'Synced to Zoho.'
-          : 'Synced to Zoho. Sync point unchanged for this scope.',
-      );
-    })
-    .catch((error: { code?: string; message?: string }) => {
-      if (!isCurrentThread(threadUrl)) return;
-      if (error?.code === 'AUTH_FAILED') {
-        runDraftFallback(threadUrl, envelope, scope);
-        return;
-      }
-      const reason = failureReasonLabel(error?.code ?? 'SEND_FAILED');
-      console.log('[jarvis-sync] send failed:', error?.code ?? 'SEND_FAILED');
-      showSyncError(`Couldn't sync — ${reason}. ${error?.message?.trim() || 'Try again.'}`, [
+function renderFailedSync(
+  request: SyncRequest,
+  outcome: Extract<SyncOutcome, { status: 'failed' }>,
+): void {
+  const { contact, scope } = request;
+  const threadUrl = contact.contactUrl;
+
+  if (outcome.draftFallback === 'opened' && outcome.envelope) {
+    showDraftPrompt(threadUrl, outcome.envelope, scope);
+    return;
+  }
+  if (outcome.draftFallback === 'failed') {
+    showSyncError(outcome.error.message?.trim() || 'Could not open the draft. Try again.');
+    return;
+  }
+  if (outcome.error.code === CONVERSATION_READ_FAILED) {
+    showSyncError('Could not read the conversation. Try again.');
+    return;
+  }
+  if (outcome.error.code === WATERMARK_READ_FAILED) {
+    showSyncError('Could not read sync progress. Nothing was sent.');
+    return;
+  }
+  if (outcome.error.code === 'STORAGE_FAILED') {
+    console.log('[jarvis-sync] send preparation failed:', outcome.error.message);
+    showSyncError(
+      outcome.error.message?.trim() ||
+        "Couldn't sync — could not read the saved sync recipient.",
+    );
+    return;
+  }
+
+  const reason = failureReasonLabel(outcome.error.code);
+  console.log('[jarvis-sync] send failed:', outcome.error.code);
+  const actions = outcome.envelope
+    ? [
         {
           label: 'Retry',
           onActivate: () => {
@@ -165,7 +186,7 @@ function attemptSend(threadUrl: string, envelope: JarvisEnvelope, scope: ScopeId
               return;
             }
             showSyncInProgress('Syncing…');
-            attemptSend(threadUrl, envelope, scope);
+            void syncAndRender(request);
           },
         },
         {
@@ -175,11 +196,55 @@ function attemptSend(threadUrl: string, envelope: JarvisEnvelope, scope: ScopeId
               dismissSyncNotices();
               return;
             }
-            runDraftFallback(threadUrl, envelope, scope);
+            openDraftAndPrompt(threadUrl, outcome.envelope!, scope);
           },
         },
-      ]);
-    });
+      ]
+    : undefined;
+  showSyncError(
+    `Couldn't sync — ${reason}. ${outcome.error.message?.trim() || 'Try again.'}`,
+    actions,
+  );
+}
+
+async function syncAndRender(request: SyncRequest): Promise<void> {
+  const outcome = await syncConversation({
+    threadRoot: request.threadRoot,
+    contact: request.contact,
+    scope: request.scope,
+    messages: request.messages,
+    allowDraftFallback: true,
+    onComposed: (envelope) => {
+      setPendingScope(request.scope);
+      setPendingEnvelope(envelope);
+    },
+  });
+
+  if (!isCurrentThread(request.contact.contactUrl)) return;
+
+  if (outcome.status === 'synced') {
+    if (outcome.watermarkError) {
+      // Gmail accepted the message, but the sync point did not move. Do not
+      // claim otherwise: a retry will re-send these messages.
+      showSyncError(
+        'Sent, but sync progress could not be saved. Re-syncing may resend these messages.',
+      );
+      return;
+    }
+    showSyncSuccess(
+      outcome.watermarkAdvanced
+        ? 'Synced to Zoho.'
+        : 'Synced to Zoho. Sync point unchanged for this scope.',
+    );
+    return;
+  }
+
+  if (outcome.status === 'skipped') {
+    showSyncError('Nothing to sync in this window yet.');
+    return;
+  }
+
+  renderFailedSync(request, outcome);
 }
 
 function openDropdownForButton(
@@ -214,30 +279,11 @@ function openDropdownForButton(
           enterSelectionMode({
             threadRoot,
             contact,
-            onSync: (messages) => composeAndSend(contact, 'selected', messages),
+            onSync: (messages) =>
+              syncAndRender({ threadRoot, contact, scope: 'selected', messages }),
           });
         },
-        onSync: async (scope) => {
-          let extracted: ComposerMessage[];
-          try {
-            extracted = await extractMessages(threadRoot, contact);
-          } catch {
-            showSyncError('Could not read the conversation. Try again.');
-            return;
-          }
-          let freshWatermark;
-          try {
-            freshWatermark = await readWatermark(contact.contactUrl);
-          } catch {
-            showSyncError('Could not read sync progress. Nothing was sent.');
-            return;
-          }
-          const messages = filterMessagesByScope(extracted, scope, new Date(), {
-            watermarkFingerprint: freshWatermark?.fingerprint ?? null,
-            watermarkTimestampMs: freshWatermark?.lastMessageTimestampMs ?? null,
-          });
-          return composeAndSend(contact, scope, messages);
-        },
+        onSync: (scope) => syncAndRender({ threadRoot, contact, scope }),
         onCancel: () => {
           closeScopeDropdown();
         },
@@ -249,43 +295,6 @@ function openDropdownForButton(
       if (isScopeDropdownOpen()) return;
       if (!button.isConnected) return;
       showSyncError('Could not read sync progress. Try again.');
-    });
-}
-
-function composeAndSend(
-  contact: { contactName: string; contactUrl: string },
-  scope: ScopeId,
-  messages: ComposerMessage[],
-): Promise<void> {
-  if (messages.length === 0) {
-    showSyncError('Nothing to sync in this window yet.');
-    return Promise.resolve();
-  }
-  return Promise.all([
-    resolveCleanProfileUrl(contact.contactUrl),
-    readSyncRecipient(),
-  ]).then(([cleanUrl, recipient]) => {
-    const envelope = composeJarvisEnvelope({
-      contactName: contact.contactName,
-      contactUrl: cleanUrl ?? contact.contactUrl,
-      selfName: getSelfName(document),
-      scope,
-      syncedAt: new Date(),
-      messages,
-      recipient,
-    });
-    setPendingScope(scope);
-    setPendingEnvelope(envelope);
-    return attemptSend(contact.contactUrl, envelope, scope);
-  })
-    .catch((error: { code?: string; message?: string }) => {
-      console.log('[jarvis-sync] send preparation failed:', error?.message ?? '');
-      showSyncError(
-        error?.code === 'STORAGE_FAILED'
-          ? error.message?.trim() ||
-              "Couldn't sync — could not read the saved sync recipient."
-          : "Couldn't sync — try again.",
-      );
     });
 }
 
