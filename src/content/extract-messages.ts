@@ -1,4 +1,5 @@
-import { SELECTORS, isVisible, type ContactRef } from '@/content/detect-conversation';
+import { isVisible, type ContactRef } from '@/content/detect-conversation';
+import { SELECTORS } from '@/content/selectors';
 import type { ComposerMessage, SenderKey } from '@/shared/composer';
 import { computeMessageFingerprint } from '@/shared/fingerprint';
 
@@ -37,7 +38,7 @@ function readText(row: HTMLElement): string {
     }
   }
   const clone = row.cloneNode(true) as HTMLElement;
-  clone.querySelectorAll('time, button, [aria-label], .msg-s-event-listitem__link, .msg-s-message-group__meta').forEach((node) => node.remove());
+  clone.querySelectorAll(SELECTORS.messageTextCleanup).forEach((node) => node.remove());
   return (clone.textContent ?? '').replace(/\s+/g, ' ').trim();
 }
 

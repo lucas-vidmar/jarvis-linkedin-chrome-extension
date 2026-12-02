@@ -1,4 +1,5 @@
-import { SELECTORS, type ContactRef } from '@/content/detect-conversation';
+import type { ContactRef } from '@/content/detect-conversation';
+import { SELECTORS } from '@/content/selectors';
 import { extractMessagesWithRows } from '@/content/extract-messages';
 import type { ComposerMessage } from '@/shared/composer';
 
@@ -108,7 +109,7 @@ function ensureStyles(): void {
   outline: 2px solid #444ce7 !important;
   outline-offset: 1px !important;
 }
-.msg-s-event-listitem.${SELECTED_CLASS} {
+${SELECTORS.messageRows[0]}.${SELECTED_CLASS} {
   box-shadow: inset 3px 0 0 0 #444ce7 !important;
 }
 .jarvis-selection-live-region {

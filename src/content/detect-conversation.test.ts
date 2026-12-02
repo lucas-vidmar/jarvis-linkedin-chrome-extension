@@ -4,6 +4,7 @@ import {
   detectConversation,
   findThreadRoot,
   getSelfName,
+  getThreadId,
   isConversationThread,
   resetSelectorMismatchState,
   resetSelfSlugCache,
@@ -50,6 +51,29 @@ describe('isConversationThread', () => {
       expect(isConversationThread(`https://www.linkedin.com/messaging/thread/${segment}`)).toBe(
         false,
       );
+    }
+  });
+});
+
+describe('getThreadId', () => {
+  it('extracts the id from concrete thread URLs', () => {
+    expect(getThreadId(THREAD_URL)).toBe('2-abc123');
+    expect(getThreadId('https://www.linkedin.com/messaging/thread/2-abc123')).toBe('2-abc123');
+    expect(getThreadId('https://www.linkedin.com/messaging/thread/2-abc123/?trk=msg')).toBe(
+      '2-abc123',
+    );
+  });
+
+  it('returns null for routes, missing ids, and non-thread URLs', () => {
+    for (const url of [
+      'https://www.linkedin.com/messaging/',
+      'https://www.linkedin.com/messaging/thread',
+      'https://www.linkedin.com/messaging/thread/',
+      'https://www.linkedin.com/messaging/thread/new',
+      'https://www.linkedin.com/in/ada-lovelace',
+      'not a url',
+    ]) {
+      expect(getThreadId(url), url).toBeNull();
     }
   });
 });

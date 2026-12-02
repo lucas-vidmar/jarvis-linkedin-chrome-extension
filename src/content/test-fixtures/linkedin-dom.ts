@@ -2,9 +2,8 @@
  * Synthetic LinkedIn messaging DOM fixtures.
  *
  * These helpers build markup from the selectors the extension relies on
- * (`SELECTORS` in `src/content/detect-conversation.ts`). Everything here is
- * invented: the names, URLs and message bodies are not taken from a real
- * LinkedIn page.
+ * (`SELECTORS` in `src/content/selectors.ts`). Everything here is invented:
+ * the names, URLs and message bodies are not taken from a real LinkedIn page.
  */
 
 export const SELF_NAME = 'Lin Chen';
@@ -122,6 +121,53 @@ export function renderThreadWithGroups(
   fixture: ThreadFixture = {},
 ): string {
   return renderThread({ ...fixture, listHtml: renderMessageList(groups) });
+}
+
+export interface ConversationRowFixture {
+  threadId: string;
+  contactName?: string;
+  /** Additional avatar alts; two or more avatars mark a group thread. */
+  extraAvatars?: string[];
+  /** Overrides the visible row title (for example a comma-separated group). */
+  title?: string;
+  /** Overrides the href, for reserved-route and invalid-link cases. */
+  href?: string;
+  hidden?: boolean;
+  /** Drops the row class to exercise link-derived fallback discovery. */
+  omitRowClass?: boolean;
+  /** Drops the row link class to exercise href-based discovery. */
+  omitLinkClass?: boolean;
+  /** Extra markup inside the row, such as a facepile group marker. */
+  extraHtml?: string;
+}
+
+export function renderConversationRow(fixture: ConversationRowFixture): string {
+  const name = fixture.contactName ?? CONTACT_NAME;
+  const href =
+    fixture.href ??
+    `https://www.linkedin.com/messaging/thread/${encodeURIComponent(fixture.threadId)}/`;
+  const rowClass = fixture.omitRowClass ? '' : ' class="msg-conversation-listitem"';
+  const linkClass = fixture.omitLinkClass ? '' : ' class="msg-conversation-listitem__link"';
+  const style = fixture.hidden ? ' style="display: none"' : '';
+  const title = fixture.title ?? name;
+  const avatars = [name, ...(fixture.extraAvatars ?? [])]
+    .map(
+      (alt) =>
+        `<img class="msg-conversation-listitem__participant-picture" alt="${escapeHtml(
+          alt,
+        )}" src="avatar.png">`,
+    )
+    .join('');
+
+  return `<li${rowClass}${style}><a${linkClass} href="${escapeHtml(href)}">${avatars}<h3 class="msg-conversation-listitem__participant-names">${escapeHtml(
+    title,
+  )}</h3>${fixture.extraHtml ?? ''}</a></li>`;
+}
+
+export function renderConversationList(rows: ConversationRowFixture[]): string {
+  return `<div class="msg-conversations-container"><ul class="msg-conversations-container__conversations-list">${rows
+    .map(renderConversationRow)
+    .join('')}</ul></div>`;
 }
 
 /** Sets the happy-dom document URL without navigating. */

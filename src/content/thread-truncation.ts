@@ -1,13 +1,11 @@
-import { SELECTORS } from '@/content/detect-conversation';
-
-const LIST_SELECTOR = '.msg-s-message-list';
+import { SELECTORS } from '@/content/selectors';
 
 function isScrollable(node: HTMLElement): boolean {
   return /(auto|scroll|overlay)/.test(getComputedStyle(node).overflowY);
 }
 
 function findScrollContainer(root: HTMLElement): HTMLElement | null {
-  const list = root.querySelector<HTMLElement>(LIST_SELECTOR);
+  const list = root.querySelector<HTMLElement>(SELECTORS.messageList);
   if (list && isScrollable(list)) return list;
   const firstGroup = root.querySelector<HTMLElement>(SELECTORS.messageDayGroups[0]);
   if (!firstGroup) return null;
@@ -35,7 +33,7 @@ function hasLoadingSentinel(list: HTMLElement): boolean {
   if (!above) return false;
   return (
     above.getAttribute('aria-busy') === 'true' ||
-    above.querySelector('[role="progressbar"], .artdeco-spinner') !== null ||
+    above.querySelector(SELECTORS.messageLoadingIndicator) !== null ||
     /loading older|loading previous|loading messages|loading earlier/i.test(
       above.textContent ?? '',
     )

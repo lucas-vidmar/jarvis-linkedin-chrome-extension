@@ -1,4 +1,5 @@
-import { SELECTORS, isVisible } from '@/content/detect-conversation';
+import { isVisible } from '@/content/detect-conversation';
+import { SELECTORS } from '@/content/selectors';
 
 export function countVisibleMessages(root: HTMLElement): number {
   const candidates: HTMLElement[] = [];
