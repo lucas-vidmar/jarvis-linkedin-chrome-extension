@@ -42,6 +42,11 @@ import { showSyncError, showSyncInProgress, showSyncPrompt, showSyncSuccess, dis
 import { failureReasonLabel } from '@/shared/errors';
 import type { ComposerMessage, JarvisEnvelope } from '@/shared/composer';
 import { watchUrlChanges, type UrlWatchTeardown } from '@/content/url-watch';
+import {
+  startBulkSelection,
+  stopBulkSelection,
+  syncBulkSelectionRoute,
+} from '@/content/bulk-selection';
 
 const OBSERVER_DEBOUNCE_MS = 250;
 const OBSERVER_MAX_WAIT_MS = 750;
@@ -348,6 +353,10 @@ let lastDetectedSignature: string | null = null;
 function applyDetection(): void {
   const path = document.location.pathname;
 
+  // Bulk selection lives on the messaging list and keeps its ids while an open
+  // thread is shown. Route the module before the thread-only early returns.
+  syncBulkSelectionRoute();
+
   if (lastPathname !== null && path !== lastPathname) {
     unmountAndReset();
     lastPathname = path;
@@ -464,6 +473,7 @@ function scheduleDetection(): void {
 
 function start(): void {
   lastPathname = document.location.pathname;
+  startBulkSelection();
   applyDetection();
   const observerRoot = document.documentElement ?? document.body;
   new MutationObserver(scheduleDetection).observe(observerRoot, {
@@ -480,6 +490,7 @@ function start(): void {
     () => {
       stopUrlWatch?.();
       stopUrlWatch = undefined;
+      stopBulkSelection();
     },
     { once: true },
   );
