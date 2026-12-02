@@ -10,8 +10,8 @@ trust model means.
 
 | Version | Supported |
 | --- | --- |
-| 1.1.x (current release: **1.1.0**) | Yes |
-| < 1.1 | No |
+| 1.2.x (current release: **1.2.2**) | Yes |
+| < 1.2 | No |
 
 The extension has no auto-update: unpacked installs run whatever code is in the
 folder they were loaded from. Only the current release is supported for security
