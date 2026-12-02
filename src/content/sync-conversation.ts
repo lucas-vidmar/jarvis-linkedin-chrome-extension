@@ -1,6 +1,9 @@
 import type { ContactRef } from '@/content/detect-conversation';
 import { getSelfName } from '@/content/detect-conversation';
-import { extractMessages } from '@/content/extract-messages';
+import {
+  extractThreadHistory,
+  type HistoryTruncationReason,
+} from '@/content/thread-history';
 import { readWatermark } from '@/content/read-watermark';
 import { readSyncRecipient } from '@/content/read-recipient';
 import { resolveCleanProfileUrl } from '@/content/resolve-profile-url';
@@ -34,6 +37,12 @@ export type SyncOutcome =
       messageCount: number;
       watermarkAdvanced: boolean;
       /**
+       * Older messages existed but were not loaded. The send is still a
+       * success, but it covers only a window of the thread.
+       */
+      historyTruncated?: boolean;
+      truncationReason?: HistoryTruncationReason;
+      /**
        * Gmail accepted the message, but the sync point could not be persisted.
        * Callers must not claim that sync progress moved.
        */
@@ -66,6 +75,13 @@ export interface SyncConversationArgs {
    * read because the scope does not filter.
    */
   messages?: ComposerMessage[];
+  /**
+   * Set by a batch extractor when the per-thread history loader could not read
+   * the whole thread. Ignored when `messages` is absent, because this service
+   * owns extraction in that path.
+   */
+  historyTruncated?: boolean;
+  truncationReason?: HistoryTruncationReason;
   /**
    * Defaults to `true`, preserving the single-thread behavior. Batch callers
    * pass `false` so an auth failure is returned instead of opening one Gmail
@@ -124,11 +140,18 @@ function watermarkFailure(error: unknown): AppError {
 export async function syncConversation(args: SyncConversationArgs): Promise<SyncOutcome> {
   const now = args.now ?? new Date();
   let messages = args.messages;
+  let historyTruncated = args.historyTruncated === true;
+  let truncationReason = args.truncationReason;
 
   if (messages === undefined) {
     let extracted: ComposerMessage[];
     try {
-      extracted = await extractMessages(args.threadRoot, args.contact, now);
+      const history = await extractThreadHistory(args.threadRoot, args.contact, now, {
+        scope: args.scope,
+      });
+      extracted = history.messages;
+      historyTruncated = history.truncated;
+      truncationReason = history.reason;
     } catch (error) {
       return { status: 'failed', error: readFailure(error) };
     }
@@ -175,6 +198,13 @@ export async function syncConversation(args: SyncConversationArgs): Promise<Sync
     };
   }
 
+  // Only `entire-thread` claims to cover the whole conversation. Time scopes
+  // and `since-last-sync` cover a boundary/window on purpose, so a truncated
+  // read must not stop their watermark from advancing: the boundary logic
+  // already handles the loaded-window fallback. Suppressing it for
+  // `since-last-sync` would resend the same new messages forever.
+  const suppressWatermark = historyTruncated && args.scope === 'entire-thread';
+
   const envelope = composeJarvisEnvelope({
     contactName: args.contact.contactName,
     contactUrl: cleanUrl ?? args.contact.contactUrl,
@@ -183,6 +213,7 @@ export async function syncConversation(args: SyncConversationArgs): Promise<Sync
     syncedAt: now,
     messages,
     recipient,
+    ...(suppressWatermark ? { historyTruncated: true } : {}),
   });
   args.onComposed?.(envelope, args.scope);
 
@@ -196,6 +227,8 @@ export async function syncConversation(args: SyncConversationArgs): Promise<Sync
       status: 'synced',
       messageCount: messages.length,
       watermarkAdvanced: result.watermarkAdvanced,
+      ...(historyTruncated ? { historyTruncated: true } : {}),
+      ...(historyTruncated && truncationReason ? { truncationReason } : {}),
       ...(result.watermarkError ? { watermarkError: result.watermarkError } : {}),
     };
   } catch (error) {

@@ -1,4 +1,5 @@
 import type { ContactRef } from '@/content/detect-conversation';
+import type { HistoryTruncationReason } from '@/content/thread-history';
 import type { AppError } from '@/shared/messages';
 import type { ScopeId } from '@/shared/scopes';
 
@@ -38,12 +39,24 @@ export type BulkThreadOutcome =
       messageCount: number;
       watermarkAdvanced: boolean;
       /**
+       * Older history existed but could not be loaded; the synced set covers
+       * only the loaded window and the watermark was kept.
+       */
+      historyTruncated?: boolean;
+      truncationReason?: HistoryTruncationReason;
+      /**
        * Gmail accepted the email, but the watermark could not be persisted.
        * The result is still `synced`, matching the single-thread service.
        */
       watermarkError?: AppError;
     }
-  | { status: 'skipped'; reason: 'no-new-messages' | 'group-thread' }
+  | {
+      status: 'skipped';
+      reason: 'no-new-messages' | 'group-thread';
+      /** Set on `no-new-messages` when only part of the thread was readable. */
+      historyTruncated?: boolean;
+      truncationReason?: HistoryTruncationReason;
+    }
   | { status: 'failed'; error: AppError }
   /** Cancellation stopped the batch before this thread was opened. */
   | { status: 'not-attempted' };

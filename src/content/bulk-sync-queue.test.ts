@@ -16,6 +16,7 @@ import {
 } from '@/content/bulk-sync-queue';
 import { getBulkSessionState } from '@/content/bulk-session';
 import type { BulkSyncEvent, BulkSyncSnapshot, ThreadContext } from '@/content/bulk-sync-types';
+import type { ThreadHistoryResult } from '@/content/thread-history';
 import {
   beginSingleThreadSync,
   endSingleThreadSync,
@@ -48,11 +49,19 @@ interface Harness {
     texts: string[];
     scope: string;
     allowDraftFallback?: boolean;
+    historyTruncated?: boolean;
   }>;
   delays: number[];
   readWatermarks: string[];
   activeSends: number;
   maxActiveSends: number;
+}
+
+function history(
+  messages: ComposerMessage[],
+  overrides: Partial<ThreadHistoryResult> = {},
+): ThreadHistoryResult {
+  return { messages, truncated: false, rounds: 0, cancelled: false, ...overrides };
 }
 
 function message(
@@ -92,7 +101,7 @@ function makeHarness(overrides: Partial<BulkSyncDependencies> = {}): Harness {
       readWatermarks.push(contactUrl);
       return null;
     },
-    extractMessages: async () => [message('hello', FINGERPRINT_A)],
+    extractHistory: async () => history([message('hello', FINGERPRINT_A)]),
     syncConversation: async (args) => {
       activeSends += 1;
       harness.maxActiveSends = Math.max(harness.maxActiveSends, activeSends);
@@ -101,6 +110,7 @@ function makeHarness(overrides: Partial<BulkSyncDependencies> = {}): Harness {
         texts: (args.messages ?? []).map((entry) => entry.text),
         scope: args.scope,
         allowDraftFallback: args.allowDraftFallback,
+        ...(args.historyTruncated ? { historyTruncated: true } : {}),
       });
       await Promise.resolve();
       activeSends -= 1;
@@ -413,7 +423,7 @@ describe('bulk sync failures and skips', () => {
 
   it('skips a thread with no messages after watermark filtering', async () => {
     const harness = makeHarness({
-      extractMessages: async () => [],
+      extractHistory: async () => history([]),
     });
 
     const snapshot = await completionOf(
@@ -435,10 +445,15 @@ describe('bulk sync failures and skips', () => {
           ? { fingerprint: FINGERPRINT_A, syncedAtEpochMs: 500 }
           : { fingerprint: FINGERPRINT_B, syncedAtEpochMs: 500 };
       },
-      extractMessages: async (_root, contact) =>
-        contact.contactUrl.endsWith('/2-a')
-          ? [message('old a', FINGERPRINT_A, 1_000), message('new a', FINGERPRINT_B, 2_000)]
-          : [message('old b', FINGERPRINT_B, 1_000)],
+      extractHistory: async (_root, contact) =>
+        history(
+          contact.contactUrl.endsWith('/2-a')
+            ? [
+                message('old a', FINGERPRINT_A, 1_000),
+                message('new a', FINGERPRINT_B, 2_000),
+              ]
+            : [message('old b', FINGERPRINT_B, 1_000)],
+        ),
     });
 
     const snapshot = await completionOf(
@@ -455,6 +470,64 @@ describe('bulk sync failures and skips', () => {
       status: 'skipped',
       reason: 'no-new-messages',
     });
+  });
+
+  it('surfaces truncated history per thread and does not claim a watermark advance', async () => {
+    const harness = makeHarness({
+      extractHistory: async () =>
+        history([message('window only', FINGERPRINT_A)], {
+          truncated: true,
+          reason: 'cap',
+          rounds: 40,
+        }),
+      syncConversation: async (args) => {
+        harness.sends.push({
+          contactUrl: args.contact.contactUrl,
+          texts: (args.messages ?? []).map((entry) => entry.text),
+          scope: args.scope,
+          ...(args.historyTruncated ? { historyTruncated: true } : {}),
+        });
+        return {
+          status: 'synced',
+          messageCount: args.messages?.length ?? 0,
+          watermarkAdvanced: false,
+          ...(args.historyTruncated ? { historyTruncated: true } : {}),
+          ...(args.truncationReason ? { truncationReason: args.truncationReason } : {}),
+        };
+      },
+    });
+
+    const snapshot = await completionOf(
+      startBulkSync({ threadIds: ['2-long'], scope: 'entire-thread', deps: harness.deps }),
+    );
+
+    expect(harness.sends).toHaveLength(1);
+    expect(harness.sends[0]!.historyTruncated).toBe(true);
+    expect(snapshot.results['2-long']).toEqual({
+      status: 'synced',
+      messageCount: 1,
+      watermarkAdvanced: false,
+      historyTruncated: true,
+      truncationReason: 'cap',
+    });
+  });
+
+  it('leaves a thread not attempted when history loading is cancelled', async () => {
+    const harness = makeHarness({
+      extractHistory: async () =>
+        history([message('partial', FINGERPRINT_A)], {
+          truncated: true,
+          reason: 'cancelled',
+          cancelled: true,
+        }),
+    });
+
+    const snapshot = await completionOf(
+      startBulkSync({ threadIds: ['2-long'], deps: harness.deps }),
+    );
+
+    expect(harness.sends).toHaveLength(0);
+    expect(snapshot.results['2-long']).toEqual({ status: 'not-attempted' });
   });
 });
 

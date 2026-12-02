@@ -66,6 +66,16 @@ describe('validateSendSyncEmailRequest', () => {
     ).toEqual({ ok: true });
   });
 
+  it('accepts an optional history-truncated flag and rejects a non-boolean', () => {
+    expect(
+      validateSendSyncEmailRequest(makeRequest({ envelope: { historyTruncated: true } })),
+    ).toEqual({ ok: true });
+    expectFailure(
+      validateSendSyncEmailRequest(makeRequest({ envelope: { historyTruncated: 'yes' } })),
+      'history-truncated',
+    );
+  });
+
   it('rejects non-object requests', () => {
     expectFailure(validateSendSyncEmailRequest(null), 'envelope');
     expectFailure(validateSendSyncEmailRequest('send'), 'envelope');
