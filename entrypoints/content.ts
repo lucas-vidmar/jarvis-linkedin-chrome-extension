@@ -47,7 +47,12 @@ import {
   stopBulkSelection,
   syncBulkSelectionRoute,
 } from '@/content/bulk-selection';
-import { initializeBulkSyncQueue } from '@/content/bulk-sync-queue';
+import {
+  initializeBulkSyncQueue,
+  subscribeToBulkSyncEvents,
+} from '@/content/bulk-sync-queue';
+import type { BulkSyncEvent } from '@/content/bulk-sync-types';
+import { connectGoogle } from '@/content/auth-status';
 import {
   beginSingleThreadSync,
   endSingleThreadSync,
@@ -71,6 +76,35 @@ let consecutiveMisses = 0;
 let lastPathname: string | null = null;
 let draftFallbackOpening = false;
 let stopUrlWatch: UrlWatchTeardown | undefined;
+let stopBulkSyncEvents: (() => void) | undefined;
+
+function showBulkAuthPrompt(
+  event: Extract<BulkSyncEvent, { type: 'auth-required' }>,
+): void {
+  showSyncPrompt(event.message, [
+    {
+      label: 'Connect Google',
+      onActivate: () => {
+        showSyncInProgress('Connecting to Google…');
+        void connectGoogle()
+          .then(() => {
+            showSyncSuccess(
+              event.stage === 'mid-batch'
+                ? 'Google reconnected. Use Retry Failed to retry the conversations.'
+                : 'Google connected. Start bulk sync again.',
+            );
+          })
+          .catch((connectError: { message?: string }) => {
+            showSyncError(
+              connectError?.message?.trim() ||
+                'Google sign-in could not be completed. Try again.',
+            );
+          });
+      },
+    },
+    { label: 'Dismiss', onActivate: () => dismissSyncNotices() },
+  ]);
+}
 
 function detectionKeyFor(pathname: string, contactUrl: string): string {
   return `${pathname}:${contactUrl}`;
@@ -500,6 +534,10 @@ function scheduleDetection(): void {
 function start(): void {
   lastPathname = document.location.pathname;
   initializeBulkSyncQueue();
+  stopBulkSyncEvents?.();
+  stopBulkSyncEvents = subscribeToBulkSyncEvents((event) => {
+    if (event.type === 'auth-required') showBulkAuthPrompt(event);
+  });
   startBulkSelection();
   applyDetection();
   const observerRoot = document.documentElement ?? document.body;
@@ -517,6 +555,8 @@ function start(): void {
     () => {
       stopUrlWatch?.();
       stopUrlWatch = undefined;
+      stopBulkSyncEvents?.();
+      stopBulkSyncEvents = undefined;
       stopBulkSelection();
     },
     { once: true },

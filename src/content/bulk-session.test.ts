@@ -135,6 +135,46 @@ describe('bulk session state machine', () => {
     expect(countBulkOutcomes(snapshot)).toEqual(snapshot.counts);
   });
 
+  it('tracks auth preflight, required and connected states', () => {
+    expect(getBulkSessionState().auth).toEqual({ state: 'unknown' });
+    dispatchBulkSession({ type: 'selection-changed', threadIds: ['2-one'] });
+
+    dispatchBulkSession({ type: 'auth-checking' });
+    expect(getBulkSessionState().auth).toEqual({ state: 'checking' });
+    // A preflight abort keeps the selection phase; no batch has started.
+    expect(getBulkSessionState().phase).toBe('selecting');
+
+    dispatchBulkSession({ type: 'auth-required', stage: 'preflight' });
+    expect(getBulkSessionState().auth).toEqual({
+      state: 'required',
+      stage: 'preflight',
+    });
+    expect(getBulkSessionState().phase).toBe('selecting');
+
+    dispatchBulkSession({ type: 'auth-connected', email: 'ada@example.com' });
+    expect(getBulkSessionState().auth).toEqual({
+      state: 'connected',
+      email: 'ada@example.com',
+    });
+
+    dispatchBulkSession({ type: 'start', threadIds: ['2-one'] });
+    dispatchBulkSession({
+      type: 'thread-finished',
+      threadId: '2-one',
+      outcome: FAILED,
+    });
+    dispatchBulkSession({ type: 'auth-required', stage: 'mid-batch' });
+    dispatchBulkSession({ type: 'complete' });
+
+    const snapshot = getBulkSyncSnapshot();
+    expect(snapshot.phase).toBe('complete');
+    expect(snapshot.auth).toEqual({
+      state: 'required',
+      stage: 'mid-batch',
+    });
+    expect(getFailedThreadIds()).toEqual(['2-one']);
+  });
+
   it('notifies subscribers only when the state changes', () => {
     const listener = vi.fn();
     const unsubscribe = subscribeToBulkSession(listener);
