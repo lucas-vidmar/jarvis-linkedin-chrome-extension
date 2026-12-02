@@ -102,8 +102,19 @@ function extractSlug(value: string): string | null {
   return slug && slug.length > 0 ? slug : null;
 }
 
-function normalizeProfileUrl(slug: string): string {
+function profileUrlFromSlug(slug: string): string {
   return `${LINKEDIN_ORIGIN}/in/${slug}`;
+}
+
+/**
+ * Normalize any LinkedIn profile reference (absolute, relative or `in.`
+ * hostname) to the canonical `https://www.linkedin.com/in/<slug>` URL used by
+ * `ContactRef.contactUrl`. Returns null for non-profile URLs.
+ */
+export function normalizeProfileUrl(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const slug = extractSlug(value);
+  return slug ? profileUrlFromSlug(slug) : null;
 }
 
 function collapseWhitespace(value: string | null): string {
@@ -140,7 +151,7 @@ function pushProfileReference(
   const slug = extractSlug(value);
   if (!slug) return;
   if (selfSlugValue && slug === selfSlugValue) return;
-  const url = normalizeProfileUrl(slug);
+  const url = profileUrlFromSlug(slug);
   if (seen.has(url)) return;
   seen.add(url);
   refs.push({ slug, url, element });
@@ -239,6 +250,15 @@ function stripEmoji(value: string): string {
     .trim();
 }
 
+/**
+ * Identity comparison key for a contact name. Uses the same whitespace and
+ * emoji handling as `findContactName`, then lowercases so the sidebar title and
+ * the detected roster name compare case-insensitively.
+ */
+export function normalizeContactName(value: string | null | undefined): string {
+  return stripEmoji(collapseWhitespace(value ?? '')).toLowerCase();
+}
+
 function findContactName(element: Element): string {
   for (const selector of SELECTORS.participantNames) {
     const title = element.querySelector<HTMLElement>(selector)?.textContent ?? null;
@@ -270,6 +290,17 @@ export function getSelfName(doc: Document): string {
 
 export function rosterSignature(root: HTMLElement, doc: Document): string | null {
   return collectRosterRefs(root, doc)?.signature ?? null;
+}
+
+/**
+ * True when the visible roster is a group conversation. `rosterSignature` is
+ * null for groups as well as for unreadable rosters, so callers must check this
+ * separately: a group is a deliberate skip, while an unreadable roster is a
+ * failed thread read.
+ */
+export function isGroupThread(root: HTMLElement): boolean {
+  const cluster = findRosterCluster(root);
+  return cluster !== null && hasGroupIndicator(cluster);
 }
 
 export function detectConversation(doc: Document): ConversationDetection {
