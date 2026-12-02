@@ -330,6 +330,125 @@ describe('bulk action bar summary and retry', () => {
     expect(query<HTMLButtonElement>('[data-jarvis-bulk-retry]').hidden).toBe(true);
   });
 
+  it('marks a synced thread with capped history as partial', () => {
+    start();
+    click(checkboxFor('2-one'));
+
+    dispatchBulkSession({ type: 'start', threadIds: ['2-one'] });
+    emit({ type: 'batch-started', threadIds: ['2-one'], scope: 'entire-thread' });
+    finishThread('2-one', 0, 1, {
+      status: 'synced',
+      messageCount: 3,
+      watermarkAdvanced: false,
+      historyTruncated: true,
+      truncationReason: 'cap',
+    });
+    dispatchBulkSession({ type: 'complete' });
+    emit({ type: 'batch-completed', cancelled: false, snapshot: getBulkSyncStateSnapshot() });
+
+    const rows = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '[data-jarvis-bulk-results] .jarvis-bulk-action-bar__result',
+      ),
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.getAttribute('data-truncated')).toBe('true');
+    expect(
+      rows[0]?.querySelector('.jarvis-bulk-action-bar__result-status')?.textContent,
+    ).toBe('Synced · 3 messages · partial history (cap)');
+    expect(query('[data-jarvis-bulk-summary]').textContent).toBe(
+      'Bulk sync complete: 1 succeeded, 0 skipped, 0 failed, 1 partial history.',
+    );
+  });
+
+  it('marks a skipped no-new-messages thread with timed-out history as partial', () => {
+    start();
+    click(checkboxFor('2-one'));
+
+    dispatchBulkSession({ type: 'start', threadIds: ['2-one'] });
+    emit({ type: 'batch-started', threadIds: ['2-one'], scope: 'last-week' });
+    finishThread('2-one', 0, 1, {
+      status: 'skipped',
+      reason: 'no-new-messages',
+      historyTruncated: true,
+      truncationReason: 'timeout',
+    });
+    dispatchBulkSession({ type: 'complete' });
+    emit({ type: 'batch-completed', cancelled: false, snapshot: getBulkSyncStateSnapshot() });
+
+    const row = query<HTMLElement>('[data-jarvis-bulk-results] .jarvis-bulk-action-bar__result');
+    expect(row.getAttribute('data-truncated')).toBe('true');
+    expect(row.querySelector('.jarvis-bulk-action-bar__result-status')?.textContent).toBe(
+      'Skipped: no new messages · partial history (timeout)',
+    );
+    expect(query('[data-jarvis-bulk-summary]').textContent).toBe(
+      'Bulk sync complete: 0 succeeded, 1 skipped, 0 failed, 1 partial history.',
+    );
+  });
+
+  it('counts only truncated threads in the partial-history summary', () => {
+    start();
+    click(query('[data-jarvis-bulk-select-all]'));
+
+    dispatchBulkSession({ type: 'start', threadIds: ['2-one', '2-two', '2-three'] });
+    emit({
+      type: 'batch-started',
+      threadIds: ['2-one', '2-two', '2-three'],
+      scope: 'since-last-sync',
+    });
+    finishThread('2-one', 0, 3, {
+      status: 'synced',
+      messageCount: 2,
+      watermarkAdvanced: false,
+      historyTruncated: true,
+      truncationReason: 'scope',
+    });
+    finishThread('2-two', 1, 3, {
+      status: 'synced',
+      messageCount: 5,
+      watermarkAdvanced: true,
+    });
+    finishThread('2-three', 2, 3, { status: 'skipped', reason: 'group-thread' });
+    dispatchBulkSession({ type: 'complete' });
+    emit({ type: 'batch-completed', cancelled: false, snapshot: getBulkSyncStateSnapshot() });
+
+    expect(query('[data-jarvis-bulk-summary]').textContent).toBe(
+      'Bulk sync complete: 2 succeeded, 1 skipped, 0 failed, 1 partial history.',
+    );
+  });
+
+  it('leaves normal outcomes and summaries unchanged', () => {
+    start();
+    click(checkboxFor('2-one'));
+    click(checkboxFor('2-two'));
+
+    dispatchBulkSession({ type: 'start', threadIds: ['2-one', '2-two'] });
+    emit({ type: 'batch-started', threadIds: ['2-one', '2-two'], scope: 'since-last-sync' });
+    finishThread('2-one', 0, 2, {
+      status: 'synced',
+      messageCount: 1,
+      watermarkAdvanced: true,
+    });
+    finishThread('2-two', 1, 2, { status: 'skipped', reason: 'no-new-messages' });
+    dispatchBulkSession({ type: 'complete' });
+    emit({ type: 'batch-completed', cancelled: false, snapshot: getBulkSyncStateSnapshot() });
+
+    const rows = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '[data-jarvis-bulk-results] .jarvis-bulk-action-bar__result',
+      ),
+    );
+    expect(
+      rows.map(
+        (row) => row.querySelector('.jarvis-bulk-action-bar__result-status')?.textContent,
+      ),
+    ).toEqual(['Synced · 1 message', 'Skipped: no new messages']);
+    expect(rows.map((row) => row.getAttribute('data-truncated'))).toEqual([null, null]);
+    expect(query('[data-jarvis-bulk-summary]').textContent).toBe(
+      'Bulk sync complete: 1 succeeded, 1 skipped, 0 failed.',
+    );
+  });
+
   it('hides the bar outside messaging and keeps the summary on messaging routes', () => {
     start();
     click(checkboxFor('2-one'));
