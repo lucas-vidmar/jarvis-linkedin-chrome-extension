@@ -151,6 +151,57 @@ describe('detectConversation', () => {
     });
   });
 
+  it('accepts a 1:1 thread whose headline contains a comma', () => {
+    mount(
+      renderThread({
+        contactHeadline: 'Vice President, AI Lead at Analytical Engines',
+      }),
+    );
+
+    expect(detectConversation(document)).toEqual({
+      kind: 'conversation',
+      contact: {
+        contactName: 'Ada Lovelace',
+        contactUrl: CONTACT_URL,
+      },
+    });
+  });
+
+  it('ignores subtitle text when the title bar has no name heading', () => {
+    mount(
+      renderThread({
+        rosterHtml: `<div class="msg-title-bar">
+          <a class="msg-thread__link-to-profile" href="${CONTACT_URL}">
+            <img alt="Ada Lovelace" src="contact-avatar.png">
+            <p class="msg-entity-lockup__entity-subtitle">Vice President, AI Lead at Analytical Engines</p>
+          </a>
+        </div>`,
+      }),
+    );
+
+    expect(detectConversation(document)).toEqual({
+      kind: 'conversation',
+      contact: {
+        contactName: 'Ada Lovelace',
+        contactUrl: CONTACT_URL,
+      },
+    });
+  });
+
+  it('still rejects a group chat whose heading lists the participants', () => {
+    mount(
+      renderThread({
+        rosterHtml: `<div class="msg-title-bar">
+          <a class="msg-thread__link-to-profile" href="${CONTACT_URL}">
+            <h2 class="msg-entity-lockup__entity-title">Ada Lovelace, Grace Hopper</h2>
+          </a>
+        </div>`,
+      }),
+    );
+
+    expect(detectConversation(document)).toEqual({ kind: 'none' });
+  });
+
   it('rejects a group chat whose participant names are joined by "and"', () => {
     mount(
       renderThread({

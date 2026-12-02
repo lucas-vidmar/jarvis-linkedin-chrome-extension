@@ -77,6 +77,8 @@ export function renderSelfNav(href = SELF_URL, name = SELF_NAME): string {
 export interface ThreadFixture {
   contactName?: string;
   contactHref?: string;
+  /** Headline shown under the name in the title bar, e.g. "VP, AI at Initech". */
+  contactHeadline?: string;
   /** Overrides the whole roster cluster (for group-chat and fallback tests). */
   rosterHtml?: string;
   listHtml?: string;
@@ -87,11 +89,16 @@ export interface ThreadFixture {
 export function renderRoster(
   contactName = CONTACT_NAME,
   contactHref = CONTACT_URL,
+  headline = '',
 ): string {
+  const subtitle = headline
+    ? `<p class="msg-entity-lockup__entity-subtitle">${escapeHtml(headline)}</p>`
+    : '';
   return `<div class="msg-title-bar">
     <a class="msg-thread__link-to-profile" href="${escapeHtml(contactHref)}">
       <img alt="${escapeHtml(contactName)}" src="contact-avatar.png">
       <h2 class="msg-entity-lockup__entity-title">${escapeHtml(contactName)}</h2>
+      ${subtitle}
     </a>
   </div>`;
 }
@@ -99,7 +106,11 @@ export function renderRoster(
 export function renderThread(fixture: ThreadFixture = {}): string {
   const roster =
     fixture.rosterHtml ??
-    renderRoster(fixture.contactName ?? CONTACT_NAME, fixture.contactHref ?? CONTACT_URL);
+    renderRoster(
+      fixture.contactName ?? CONTACT_NAME,
+      fixture.contactHref ?? CONTACT_URL,
+      fixture.contactHeadline ?? '',
+    );
   const attributes = fixture.rootAttributes ? ` ${fixture.rootAttributes}` : '';
   return `<main><section class="msg-thread"${attributes}>${roster}${
     fixture.listHtml ?? ''

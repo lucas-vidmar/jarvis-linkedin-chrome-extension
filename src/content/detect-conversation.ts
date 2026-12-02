@@ -34,6 +34,11 @@ export const SELECTORS = {
 
 const RESERVED_THREAD_SEGMENTS = new Set(['new', 'list', 'archive', 'index']);
 
+const SUBTITLE_SELECTORS = [
+  '.msg-entity-lockup__entity-subtitle',
+  '.msg-entity-lockup__entity-detail',
+];
+
 export interface ContactRef {
   contactName: string;
   contactUrl: string;
@@ -184,18 +189,39 @@ function looksLikeParticipantList(nameText: string): boolean {
   return segments.filter((segment) => segment.split(/\s+/).length >= 2).length >= 2;
 }
 
+function participantNameText(cluster: HTMLElement): string {
+  // The profile link also wraps the headline ("Vice President, AI Lead at
+  // Morgan Stanley"). Its comma is not a participant separator, so prefer the
+  // name heading and fall back to the link text only when no heading exists.
+  const titles = Array.from(
+    cluster.querySelectorAll<HTMLElement>(SELECTORS.participantNames.join(', ')),
+  )
+    .map((node) => collapseWhitespace(node.textContent))
+    .filter(Boolean);
+  if (titles.length > 0) return titles.join(' ');
+
+  const nameNodes = cluster.querySelectorAll<HTMLElement>(SELECTORS.participantLinks);
+  return Array.from(nameNodes)
+    .map((node) => collapseWhitespace(stripSubtitleText(node)))
+    .filter(Boolean)
+    .join(' ');
+}
+
+function stripSubtitleText(node: HTMLElement): string {
+  const copy = node.cloneNode(true) as HTMLElement;
+  for (const selector of SUBTITLE_SELECTORS) {
+    copy.querySelectorAll(selector).forEach((subtitle) => subtitle.remove());
+  }
+  return copy.textContent ?? '';
+}
+
 function hasGroupIndicator(cluster: HTMLElement): boolean {
   const clusterText = collapseWhitespace(cluster.textContent);
   if (/\+[ ]?\d|\b\d+[ ]+(more|others?)\b/i.test(clusterText)) {
     return true;
   }
 
-  const nameNodes = cluster.querySelectorAll<HTMLElement>(SELECTORS.participantLinks);
-  const nameText = Array.from(nameNodes)
-    .map((node) => collapseWhitespace(node.textContent))
-    .filter(Boolean)
-    .join(' ');
-  if (looksLikeParticipantList(nameText)) {
+  if (looksLikeParticipantList(participantNameText(cluster))) {
     return true;
   }
 
