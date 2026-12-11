@@ -18,7 +18,7 @@
     "extension:id": "node scripts/extension-id.mjs"
   },
   "devDependencies": {
-    "@types/chrome": "0.3.9",
+    "@types/chrome": "0.3.10",
     "@vitest/coverage-v8": "^5.1.2",
     "happy-dom": "^21.0.4",
     "typescript": "7.0.2",
